@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Folder tab and body -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,34 L48,34 L53,39 L74,39 C76.76,39 79,41.24 79,44 L79,69 C79,71.76 76.76,74 74,74 L34,74 C31.24,74 29,71.76 29,69 L29,39 C29,36.24 31.24,34 34,34 Z" />
+    <!-- Subtle inner flap line -->
+    <path
+        android:fillColor="#BBDEFB"
+        android:pathData="M31,43 L77,43 L77,45 L31,45 Z" />
+</vector>

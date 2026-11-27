@@ -1,4 +1,5 @@
 import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -10,10 +11,26 @@ enum SortOrder { ascending, descending }
 
 enum ClipboardOperation { copy, move }
 
+class TransferResult {
+  final int successCount;
+  final int skippedCount;
+  final String? errorMessage;
+
+  const TransferResult({
+    this.successCount = 0,
+    this.skippedCount = 0,
+    this.errorMessage,
+  });
+
+  bool get hasError => errorMessage != null;
+}
+
 class FileManagerProvider extends ChangeNotifier {
+  String _homePath = '/storage/emulated/0';
   String _currentPath = '/storage/emulated/0';
   List<FileSystemEntity> _items = [];
   final Set<String> _selectedPaths = {};
+  final Map<String, int> _dirItemCounts = {};
   List<FileSystemEntity> _clipboardItems = [];
   ClipboardOperation _clipboardOperation = ClipboardOperation.copy;
   SortField _sortField = SortField.name;
@@ -25,6 +42,7 @@ class FileManagerProvider extends ChangeNotifier {
   final List<String> _navigationHistory = [];
 
   // Getters
+  String get homePath => _homePath;
   String get currentPath => _currentPath;
   List<FileSystemEntity> get items => _items;
   Set<String> get selectedPaths => _selectedPaths;
@@ -39,11 +57,13 @@ class FileManagerProvider extends ChangeNotifier {
   bool get hasClipboard => _clipboardItems.isNotEmpty;
   bool get isSelectionMode => _selectedPaths.isNotEmpty;
   int get selectedCount => _selectedPaths.length;
-  bool get canGoBack =>
-      _currentPath != '/storage/emulated/0' && _currentPath != '/';
+  bool get canGoBack => _currentPath != _homePath && _currentPath != '/';
 
   List<String> get pathSegments {
-    final segments = _currentPath.split('/').where((s) => s.isNotEmpty).toList();
+    final segments = _currentPath
+        .split('/')
+        .where((s) => s.isNotEmpty)
+        .toList();
     return segments;
   }
 
@@ -55,16 +75,17 @@ class FileManagerProvider extends ChangeNotifier {
     try {
       final dir = await getExternalStorageDirectory();
       if (dir != null) {
-        // Navigate up to /storage/emulated/0
-        String path = dir.path;
-        while (!path.endsWith('/0') && path.contains('/')) {
-          path = path.substring(0, path.lastIndexOf('/'));
-        }
-        if (Directory(path).existsSync()) {
-          _currentPath = path;
+        final androidIndex = dir.path.indexOf('/Android/');
+        if (androidIndex > 0) {
+          final rootPath = dir.path.substring(0, androidIndex);
+          if (Directory(rootPath).existsSync()) {
+            _homePath = rootPath;
+            _currentPath = rootPath;
+          }
         }
       }
     } catch (_) {
+      _homePath = '/storage/emulated/0';
       _currentPath = '/storage/emulated/0';
     }
     await loadDirectory();
@@ -73,26 +94,30 @@ class FileManagerProvider extends ChangeNotifier {
   Future<void> loadDirectory() async {
     _isLoading = true;
     _error = null;
+    _dirItemCounts.clear();
     notifyListeners();
 
     try {
       final dir = Directory(_currentPath);
       if (!dir.existsSync()) {
-        _error = 'Directory does not exist';
+        _error = 'Directory does not exist: $_currentPath';
         _items = [];
         _isLoading = false;
         notifyListeners();
         return;
       }
 
-      final allEntities = dir.listSync();
-      List<FileSystemEntity> filtered;
+      final allEntities = <FileSystemEntity>[];
+      await for (final entity in dir.list(followLinks: false)) {
+        allEntities.add(entity);
+      }
 
+      final List<FileSystemEntity> filtered;
       if (_showHiddenFiles) {
         filtered = allEntities;
       } else {
         filtered = allEntities.where((entity) {
-          final name = entity.path.split(Platform.pathSeparator).last;
+          final name = FileUtils.getFileName(entity.path);
           return !name.startsWith('.');
         }).toList();
       }
@@ -102,7 +127,7 @@ class FileManagerProvider extends ChangeNotifier {
       _error = null;
       notifyListeners();
     } catch (e) {
-      _error = 'Could not access directory: ${e.toString()}';
+      _error = 'Could not access directory: $e';
       _items = [];
       _isLoading = false;
       notifyListeners();
@@ -110,20 +135,16 @@ class FileManagerProvider extends ChangeNotifier {
   }
 
   List<FileSystemEntity> _sortItems(List<FileSystemEntity> items) {
-    final dirs =
-        items.whereType<Directory>().toList().cast<FileSystemEntity>();
-    final files =
-        items.where((e) => e is File || e is Link).toList();
+    final dirs = items.whereType<Directory>().toList().cast<FileSystemEntity>();
+    final files = items.where((e) => e is File || e is Link).toList();
 
     int Function(FileSystemEntity, FileSystemEntity) comparator;
 
     switch (_sortField) {
       case SortField.name:
         comparator = (a, b) {
-          final nameA =
-              a.path.split(Platform.pathSeparator).last.toLowerCase();
-          final nameB =
-              b.path.split(Platform.pathSeparator).last.toLowerCase();
+          final nameA = FileUtils.getFileName(a.path).toLowerCase();
+          final nameB = FileUtils.getFileName(b.path).toLowerCase();
           return _sortOrder == SortOrder.ascending
               ? nameA.compareTo(nameB)
               : nameB.compareTo(nameA);
@@ -155,10 +176,8 @@ class FileManagerProvider extends ChangeNotifier {
               ? extA.compareTo(extB)
               : extB.compareTo(extA);
           if (cmp != 0) return cmp;
-          final nameA =
-              a.path.split(Platform.pathSeparator).last.toLowerCase();
-          final nameB =
-              b.path.split(Platform.pathSeparator).last.toLowerCase();
+          final nameA = FileUtils.getFileName(a.path).toLowerCase();
+          final nameB = FileUtils.getFileName(b.path).toLowerCase();
           return nameA.compareTo(nameB);
         };
         break;
@@ -191,10 +210,31 @@ class FileManagerProvider extends ChangeNotifier {
   }
 
   Future<void> navigateTo(String path) async {
+    final normalized = FileUtils.normalizePath(path);
+    if (normalized == _currentPath) return;
     _navigationHistory.add(_currentPath);
-    _currentPath = path;
+    _currentPath = normalized;
     _selectedPaths.clear();
     await loadDirectory();
+  }
+
+  Future<bool> navigateToCustomPath(String rawPath) async {
+    final normalized = FileUtils.normalizePath(rawPath);
+    if (normalized.isEmpty) {
+      _error = 'Path cannot be empty';
+      notifyListeners();
+      return false;
+    }
+
+    final dir = Directory(normalized);
+    if (!dir.existsSync()) {
+      _error = 'Folder not found: $normalized';
+      notifyListeners();
+      return false;
+    }
+
+    await navigateTo(normalized);
+    return _error == null;
   }
 
   Future<bool> goBack() async {
@@ -207,8 +247,7 @@ class FileManagerProvider extends ChangeNotifier {
     if (_navigationHistory.isNotEmpty) {
       _currentPath = _navigationHistory.removeLast();
     } else {
-      final parent = Directory(_currentPath).parent.path;
-      _currentPath = parent;
+      _currentPath = Directory(_currentPath).parent.path;
     }
     _selectedPaths.clear();
     await loadDirectory();
@@ -217,7 +256,7 @@ class FileManagerProvider extends ChangeNotifier {
 
   Future<void> goHome() async {
     _navigationHistory.clear();
-    _currentPath = '/storage/emulated/0';
+    _currentPath = _homePath;
     _selectedPaths.clear();
     await loadDirectory();
   }
@@ -225,12 +264,8 @@ class FileManagerProvider extends ChangeNotifier {
   Future<void> navigateToSegment(int segmentIndex) async {
     final segments = pathSegments;
     if (segmentIndex < 0 || segmentIndex >= segments.length) return;
-    final path =
-        '/${segments.sublist(0, segmentIndex + 1).join('/')}';
-    _navigationHistory.add(_currentPath);
-    _currentPath = path;
-    _selectedPaths.clear();
-    await loadDirectory();
+    final path = '/${segments.sublist(0, segmentIndex + 1).join('/')}';
+    await navigateTo(path);
   }
 
   // --- Selection ---
@@ -257,73 +292,195 @@ class FileManagerProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // --- Clipboard ---
+  // --- Clipboard & Path Transfer ---
 
   void copyItems(List<String> paths) {
-    _clipboardItems =
-        paths.map((p) {
-          if (FileSystemEntity.isDirectorySync(p)) {
-            return Directory(p);
-          }
-          return File(p);
-        }).toList();
+    _clipboardItems = _entitiesFromPaths(paths);
     _clipboardOperation = ClipboardOperation.copy;
     _selectedPaths.clear();
     notifyListeners();
   }
 
   void moveItems(List<String> paths) {
-    _clipboardItems =
-        paths.map((p) {
-          if (FileSystemEntity.isDirectorySync(p)) {
-            return Directory(p);
-          }
-          return File(p);
-        }).toList();
+    _clipboardItems = _entitiesFromPaths(paths);
     _clipboardOperation = ClipboardOperation.move;
     _selectedPaths.clear();
     notifyListeners();
   }
 
+  List<FileSystemEntity> _entitiesFromPaths(List<String> paths) {
+    return paths.map((p) {
+      final normalized = FileUtils.normalizePath(p);
+      if (FileSystemEntity.isDirectorySync(normalized)) {
+        return Directory(normalized);
+      }
+      return File(normalized);
+    }).toList();
+  }
+
   Future<void> pasteItems() async {
     if (_clipboardItems.isEmpty) return;
 
+    final result = await _transferEntities(
+      entities: _clipboardItems,
+      destinationDirPath: _currentPath,
+      operation: _clipboardOperation,
+      createDestination: false,
+    );
+
+    if (!result.hasError) {
+      _clipboardItems = [];
+      await loadDirectory();
+    } else {
+      _error = result.errorMessage;
+      notifyListeners();
+    }
+  }
+
+  Future<TransferResult> copyOrMoveToPath({
+    required List<String> sourcePaths,
+    required String destinationPath,
+    required ClipboardOperation operation,
+    bool createDestination = true,
+  }) async {
+    final cleanSources = sourcePaths
+        .map(FileUtils.normalizePath)
+        .where((p) => p.isNotEmpty)
+        .toList();
+
+    if (cleanSources.isEmpty) {
+      return const TransferResult(
+        errorMessage: 'Please enter a valid source path',
+      );
+    }
+
+    for (final src in cleanSources) {
+      if (FileSystemEntity.typeSync(src) == FileSystemEntityType.notFound) {
+        return TransferResult(errorMessage: 'Source does not exist: $src');
+      }
+    }
+
+    final entities = _entitiesFromPaths(cleanSources);
+    final result = await _transferEntities(
+      entities: entities,
+      destinationDirPath: destinationPath,
+      operation: operation,
+      createDestination: createDestination,
+    );
+
+    if (!result.hasError) {
+      _selectedPaths.clear();
+      await loadDirectory();
+    }
+    return result;
+  }
+
+  Future<TransferResult> _transferEntities({
+    required List<FileSystemEntity> entities,
+    required String destinationDirPath,
+    required ClipboardOperation operation,
+    required bool createDestination,
+  }) async {
+    final destDirNorm = FileUtils.normalizePath(destinationDirPath);
+    if (destDirNorm.isEmpty) {
+      return const TransferResult(
+        errorMessage: 'Destination path cannot be empty',
+      );
+    }
+
     _isLoading = true;
+    _error = null;
     notifyListeners();
 
-    try {
-      for (final item in _clipboardItems) {
-        final name = item.path.split(Platform.pathSeparator).last;
-        final destPath = '$_currentPath/$name';
+    int successCount = 0;
+    int skippedCount = 0;
 
-        if (_clipboardOperation == ClipboardOperation.copy) {
+    try {
+      final destDir = Directory(destDirNorm);
+      final destType = FileSystemEntity.typeSync(destDirNorm);
+
+      if (destType == FileSystemEntityType.file) {
+        _isLoading = false;
+        notifyListeners();
+        return TransferResult(
+          errorMessage: 'Destination is a file, not a folder: $destDirNorm',
+        );
+      }
+
+      if (destType == FileSystemEntityType.notFound) {
+        if (createDestination) {
+          await destDir.create(recursive: true);
+        } else {
+          _isLoading = false;
+          notifyListeners();
+          return TransferResult(
+            errorMessage: 'Destination folder does not exist: $destDirNorm',
+          );
+        }
+      }
+
+      for (final item in entities) {
+        final sourceNorm = FileUtils.normalizePath(item.path);
+        final name = FileUtils.getFileName(sourceNorm);
+        final targetPath = FileUtils.joinPath(destDirNorm, name);
+
+        if (item is Directory) {
+          if (destDirNorm == sourceNorm ||
+              destDirNorm.startsWith('$sourceNorm/')) {
+            _isLoading = false;
+            notifyListeners();
+            return TransferResult(
+              successCount: successCount,
+              skippedCount: skippedCount,
+              errorMessage: 'Cannot copy or move a folder into itself ($name)',
+            );
+          }
+        }
+
+        if (operation == ClipboardOperation.move &&
+            FileUtils.normalizePath(item.parent.path) == destDirNorm) {
+          skippedCount++;
+          continue;
+        }
+
+        final resolvedDest = _resolveConflict(targetPath);
+
+        if (operation == ClipboardOperation.copy) {
           if (item is Directory) {
-            await _copyDirectory(item, Directory(destPath));
+            await _copyDirectory(item, Directory(resolvedDest));
           } else if (item is File) {
-            await item.copy(_resolveConflict(destPath));
+            await item.copy(resolvedDest);
           }
         } else {
-          // Move
           try {
-            await item.rename(_resolveConflict(destPath));
+            await item.rename(resolvedDest);
           } catch (_) {
-            // Cross-device move: copy then delete
             if (item is Directory) {
-              await _copyDirectory(item, Directory(_resolveConflict(destPath)));
+              await _copyDirectory(item, Directory(resolvedDest));
               await item.delete(recursive: true);
             } else if (item is File) {
-              await item.copy(_resolveConflict(destPath));
+              await item.copy(resolvedDest);
               await item.delete();
             }
           }
         }
+        successCount++;
       }
-      _clipboardItems = [];
-      await loadDirectory();
-    } catch (e) {
-      _error = 'Paste failed: ${e.toString()}';
+
       _isLoading = false;
       notifyListeners();
+      return TransferResult(
+        successCount: successCount,
+        skippedCount: skippedCount,
+      );
+    } catch (e) {
+      _isLoading = false;
+      notifyListeners();
+      return TransferResult(
+        successCount: successCount,
+        skippedCount: skippedCount,
+        errorMessage: 'Operation failed: $e',
+      );
     }
   }
 
@@ -331,12 +488,14 @@ class FileManagerProvider extends ChangeNotifier {
     if (FileSystemEntity.typeSync(path) == FileSystemEntityType.notFound) {
       return path;
     }
-    // Entity already exists — generate a new name
-    final dir = path.substring(0, path.lastIndexOf('/'));
-    String name = path.split('/').last;
-    final dotIndex = name.lastIndexOf('.');
-    String baseName;
-    String ext;
+
+    final parent = FileUtils.normalizePath(Directory(path).parent.path);
+    final name = FileUtils.getFileName(path);
+    final isDir = FileSystemEntity.isDirectorySync(path);
+    final dotIndex = isDir ? -1 : name.lastIndexOf('.');
+
+    final String baseName;
+    final String ext;
     if (dotIndex > 0) {
       baseName = name.substring(0, dotIndex);
       ext = name.substring(dotIndex);
@@ -346,10 +505,11 @@ class FileManagerProvider extends ChangeNotifier {
     }
 
     int counter = 1;
-    String newPath = '$dir/$baseName ($counter)$ext';
-    while (FileSystemEntity.typeSync(newPath) != FileSystemEntityType.notFound) {
+    String newPath = FileUtils.joinPath(parent, '$baseName ($counter)$ext');
+    while (FileSystemEntity.typeSync(newPath) !=
+        FileSystemEntityType.notFound) {
       counter++;
-      newPath = '$dir/$baseName ($counter)$ext';
+      newPath = FileUtils.joinPath(parent, '$baseName ($counter)$ext');
     }
     return newPath;
   }
@@ -359,15 +519,16 @@ class FileManagerProvider extends ChangeNotifier {
       await destination.create(recursive: true);
     }
 
-    await for (final entity in source.list(recursive: false)) {
-      final name = entity.path.split(Platform.pathSeparator).last;
+    await for (final entity in source.list(
+      recursive: false,
+      followLinks: false,
+    )) {
+      final name = FileUtils.getFileName(entity.path);
+      final targetChild = FileUtils.joinPath(destination.path, name);
       if (entity is Directory) {
-        await _copyDirectory(
-          entity,
-          Directory('${destination.path}/$name'),
-        );
+        await _copyDirectory(entity, Directory(targetChild));
       } else if (entity is File) {
-        await entity.copy('${destination.path}/$name');
+        await entity.copy(targetChild);
       }
     }
   }
@@ -390,7 +551,7 @@ class FileManagerProvider extends ChangeNotifier {
       _selectedPaths.clear();
       await loadDirectory();
     } catch (e) {
-      _error = 'Delete failed: ${e.toString()}';
+      _error = 'Delete failed: $e';
       _isLoading = false;
       notifyListeners();
     }
@@ -398,8 +559,8 @@ class FileManagerProvider extends ChangeNotifier {
 
   Future<bool> renameItem(String oldPath, String newName) async {
     try {
-      final dir = oldPath.substring(0, oldPath.lastIndexOf('/'));
-      final newPath = '$dir/$newName';
+      final parentDir = FileUtils.normalizePath(Directory(oldPath).parent.path);
+      final newPath = FileUtils.joinPath(parentDir, newName);
 
       if (FileSystemEntity.typeSync(newPath) != FileSystemEntityType.notFound) {
         _error = 'An item with that name already exists';
@@ -417,7 +578,7 @@ class FileManagerProvider extends ChangeNotifier {
       await loadDirectory();
       return true;
     } catch (e) {
-      _error = 'Rename failed: ${e.toString()}';
+      _error = 'Rename failed: $e';
       notifyListeners();
       return false;
     }
@@ -425,7 +586,7 @@ class FileManagerProvider extends ChangeNotifier {
 
   Future<bool> createNewFolder(String name) async {
     try {
-      final path = '$_currentPath/$name';
+      final path = FileUtils.joinPath(_currentPath, name);
       if (Directory(path).existsSync()) {
         _error = 'Folder already exists';
         notifyListeners();
@@ -435,7 +596,7 @@ class FileManagerProvider extends ChangeNotifier {
       await loadDirectory();
       return true;
     } catch (e) {
-      _error = 'Could not create folder: ${e.toString()}';
+      _error = 'Could not create folder: $e';
       notifyListeners();
       return false;
     }
@@ -495,9 +656,14 @@ class FileManagerProvider extends ChangeNotifier {
   }
 
   int getDirectoryItemCount(Directory dir) {
+    final cached = _dirItemCounts[dir.path];
+    if (cached != null) return cached;
     try {
-      return dir.listSync().length;
+      final count = dir.listSync(followLinks: false).length;
+      _dirItemCounts[dir.path] = count;
+      return count;
     } catch (_) {
+      _dirItemCounts[dir.path] = 0;
       return 0;
     }
   }
@@ -518,12 +684,14 @@ class FileManagerProvider extends ChangeNotifier {
 
     try {
       final dir = Directory(_currentPath);
-      await for (final entity in dir.list(recursive: recursive)) {
-        final name =
-            entity.path.split(Platform.pathSeparator).last.toLowerCase();
+      await for (final entity in dir.list(
+        recursive: recursive,
+        followLinks: false,
+      )) {
+        final name = FileUtils.getFileName(entity.path).toLowerCase();
         if (name.contains(query.toLowerCase())) {
           results.add(entity);
-          if (results.length >= 500) break; // Limit results
+          if (results.length >= 500) break;
         }
       }
     } catch (_) {}

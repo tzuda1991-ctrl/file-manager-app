@@ -1,4 +1,5 @@
 import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:provider/provider.dart';
@@ -6,24 +7,30 @@ import 'package:share_plus/share_plus.dart';
 
 import '../providers/file_manager_provider.dart';
 import '../utils/file_utils.dart';
+import '../widgets/path_transfer_dialog.dart';
 import '../widgets/rename_dialog.dart';
 
 class FileOptionsDialog extends StatelessWidget {
   final FileSystemEntity entity;
+  final BuildContext parentContext;
 
-  const FileOptionsDialog({super.key, required this.entity});
+  const FileOptionsDialog({
+    super.key,
+    required this.entity,
+    required this.parentContext,
+  });
 
   static Future<void> show(BuildContext context, FileSystemEntity entity) {
     return showModalBottomSheet(
       context: context,
       builder: (_) => ChangeNotifierProvider.value(
         value: context.read<FileManagerProvider>(),
-        child: FileOptionsDialog(entity: entity),
+        child: FileOptionsDialog(entity: entity, parentContext: context),
       ),
     );
   }
 
-  String get _name => entity.path.split(Platform.pathSeparator).last;
+  String get _name => FileUtils.getFileName(entity.path);
   bool get _isDirectory => entity is Directory;
 
   @override
@@ -36,7 +43,6 @@ class FileOptionsDialog extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Handle bar
           Container(
             margin: const EdgeInsets.only(top: 12, bottom: 8),
             width: 40,
@@ -46,7 +52,6 @@ class FileOptionsDialog extends StatelessWidget {
               borderRadius: BorderRadius.circular(2),
             ),
           ),
-          // File info header
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
             child: Row(
@@ -85,7 +90,7 @@ class FileOptionsDialog extends StatelessWidget {
                       Text(
                         _isDirectory
                             ? 'Folder'
-                            : '${ext.toUpperCase()} • ${FileUtils.formatFileSize(provider.getFileSize(entity))}',
+                            : '${ext.isEmpty ? 'FILE' : ext.toUpperCase()} • ${FileUtils.formatFileSize(provider.getFileSize(entity))}',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
@@ -116,12 +121,14 @@ class FileOptionsDialog extends StatelessWidget {
                     onTap: () {
                       Navigator.pop(context);
                       provider.copyItems([entity.path]);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Copied to clipboard'),
-                          behavior: SnackBarBehavior.floating,
-                        ),
-                      );
+                      if (parentContext.mounted) {
+                        ScaffoldMessenger.of(parentContext).showSnackBar(
+                          const SnackBar(
+                            content: Text('Copied to clipboard'),
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                      }
                     },
                   ),
                   ListTile(
@@ -130,12 +137,29 @@ class FileOptionsDialog extends StatelessWidget {
                     onTap: () {
                       Navigator.pop(context);
                       provider.moveItems([entity.path]);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Marked for move — navigate to destination and paste'),
-                          behavior: SnackBarBehavior.floating,
-                        ),
-                      );
+                      if (parentContext.mounted) {
+                        ScaffoldMessenger.of(parentContext).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Marked for move — navigate to destination and paste',
+                            ),
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.send_to_mobile_outlined),
+                    title: const Text('Copy / Move to Path...'),
+                    onTap: () {
+                      Navigator.pop(context);
+                      if (parentContext.mounted) {
+                        PathTransferDialog.show(
+                          parentContext,
+                          sourcePaths: [entity.path],
+                        );
+                      }
                     },
                   ),
                   ListTile(
@@ -143,16 +167,22 @@ class FileOptionsDialog extends StatelessWidget {
                     title: const Text('Rename'),
                     onTap: () async {
                       Navigator.pop(context);
-                      final newName = await RenameDialog.show(context, _name);
-                      if (newName != null && newName != _name && context.mounted) {
-                        final success =
-                            await provider.renameItem(entity.path, newName);
-                        if (!success && context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
+                      if (!parentContext.mounted) return;
+                      final newName = await RenameDialog.show(
+                        parentContext,
+                        _name,
+                      );
+                      if (newName != null &&
+                          newName != _name &&
+                          parentContext.mounted) {
+                        final success = await provider.renameItem(
+                          entity.path,
+                          newName,
+                        );
+                        if (!success && parentContext.mounted) {
+                          ScaffoldMessenger.of(parentContext).showSnackBar(
                             SnackBar(
-                              content: Text(
-                                provider.error ?? 'Rename failed',
-                              ),
+                              content: Text(provider.error ?? 'Rename failed'),
                               behavior: SnackBarBehavior.floating,
                             ),
                           );
@@ -172,8 +202,9 @@ class FileOptionsDialog extends StatelessWidget {
                     ),
                     onTap: () async {
                       Navigator.pop(context);
+                      if (!parentContext.mounted) return;
                       final confirm = await showDialog<bool>(
-                        context: context,
+                        context: parentContext,
                         builder: (ctx) => AlertDialog(
                           icon: const Icon(Icons.delete_forever),
                           title: const Text('Delete'),
@@ -197,6 +228,15 @@ class FileOptionsDialog extends StatelessWidget {
                       );
                       if (confirm == true) {
                         await provider.deleteItems([entity.path]);
+                        if (provider.error != null && parentContext.mounted) {
+                          ScaffoldMessenger.of(parentContext).showSnackBar(
+                            SnackBar(
+                              content: Text(provider.error!),
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                          provider.clearError();
+                        }
                       }
                     },
                   ),
@@ -214,7 +254,9 @@ class FileOptionsDialog extends StatelessWidget {
                     title: const Text('Properties'),
                     onTap: () {
                       Navigator.pop(context);
-                      _showProperties(context, provider);
+                      if (parentContext.mounted) {
+                        _showProperties(parentContext, provider);
+                      }
                     },
                   ),
                 ],
@@ -240,6 +282,7 @@ class FileOptionsDialog extends StatelessWidget {
       return;
     }
 
+    final ext = FileUtils.getFileExtension(entity.path).toUpperCase();
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -256,31 +299,19 @@ class FileOptionsDialog extends StatelessWidget {
                 'Type',
                 _isDirectory
                     ? 'Folder'
-                    : FileUtils.getFileExtension(entity.path).toUpperCase().isEmpty
-                        ? 'File'
-                        : '${FileUtils.getFileExtension(entity.path).toUpperCase()} File',
+                    : ext.isEmpty
+                    ? 'File'
+                    : '$ext File',
               ),
               if (!_isDirectory)
                 _propertyRow(
                   'Size',
                   FileUtils.formatFileSize(provider.getFileSize(entity)),
                 ),
-              _propertyRow(
-                'Modified',
-                FileUtils.formatDate(stat.modified),
-              ),
-              _propertyRow(
-                'Accessed',
-                FileUtils.formatDate(stat.accessed),
-              ),
-              _propertyRow(
-                'Changed',
-                FileUtils.formatDate(stat.changed),
-              ),
-              _propertyRow(
-                'Permissions',
-                stat.modeString(),
-              ),
+              _propertyRow('Modified', FileUtils.formatDate(stat.modified)),
+              _propertyRow('Accessed', FileUtils.formatDate(stat.accessed)),
+              _propertyRow('Changed', FileUtils.formatDate(stat.changed)),
+              _propertyRow('Permissions', stat.modeString()),
             ],
           ),
         ),
@@ -304,17 +335,11 @@ class FileOptionsDialog extends StatelessWidget {
             width: 90,
             child: Text(
               label,
-              style: const TextStyle(
-                fontWeight: FontWeight.w600,
-                fontSize: 13,
-              ),
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
             ),
           ),
           Expanded(
-            child: SelectableText(
-              value,
-              style: const TextStyle(fontSize: 13),
-            ),
+            child: SelectableText(value, style: const TextStyle(fontSize: 13)),
           ),
         ],
       ),

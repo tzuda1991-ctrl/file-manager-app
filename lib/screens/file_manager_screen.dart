@@ -2,11 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/file_manager_provider.dart';
-import '../utils/permission_helper.dart';
 import '../screens/search_screen.dart';
+import '../utils/file_utils.dart';
+import '../utils/permission_helper.dart';
 import '../widgets/file_list_item.dart';
+import '../widgets/go_to_path_dialog.dart';
 import '../widgets/new_folder_dialog.dart';
 import '../widgets/path_breadcrumb.dart';
+import '../widgets/path_transfer_dialog.dart';
 import '../widgets/rename_dialog.dart';
 import '../widgets/sort_dialog.dart';
 
@@ -17,26 +20,53 @@ class FileManagerScreen extends StatefulWidget {
   State<FileManagerScreen> createState() => _FileManagerScreenState();
 }
 
-class _FileManagerScreenState extends State<FileManagerScreen> {
-  bool _permissionChecked = false;
+class _FileManagerScreenState extends State<FileManagerScreen>
+    with WidgetsBindingObserver {
+  bool _hasPermission = true;
   bool _showFabMenu = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkPermission();
     });
   }
 
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _syncPermissionOnResume();
+    }
+  }
+
+  Future<void> _syncPermissionOnResume() async {
+    final granted = await PermissionHelper.hasStoragePermission();
+    if (!mounted) return;
+    if (granted &&
+        (!_hasPermission ||
+            context.read<FileManagerProvider>().error != null)) {
+      setState(() => _hasPermission = true);
+      context.read<FileManagerProvider>().loadDirectory();
+    } else if (!granted && _hasPermission) {
+      setState(() => _hasPermission = false);
+    }
+  }
+
   Future<void> _checkPermission() async {
     if (!mounted) return;
     final granted = await PermissionHelper.requestStoragePermission(context);
-    if (granted && mounted) {
-      setState(() => _permissionChecked = true);
+    if (!mounted) return;
+    setState(() => _hasPermission = granted);
+    if (granted) {
       context.read<FileManagerProvider>().loadDirectory();
-    } else if (mounted) {
-      setState(() => _permissionChecked = true);
     }
   }
 
@@ -44,9 +74,11 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
   Widget build(BuildContext context) {
     final provider = context.watch<FileManagerProvider>();
     final theme = Theme.of(context);
+    final canPop =
+        !provider.isSelectionMode && !_showFabMenu && !provider.canGoBack;
 
     return PopScope(
-      canPop: false,
+      canPop: canPop,
       onPopInvokedWithResult: (didPop, result) async {
         if (didPop) return;
         if (provider.isSelectionMode) {
@@ -59,10 +91,6 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         }
         if (provider.canGoBack) {
           await provider.goBack();
-        } else {
-          if (context.mounted) {
-            Navigator.of(context).maybePop();
-          }
         }
       },
       child: Scaffold(
@@ -80,12 +108,12 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
             ),
           ],
         ),
-        floatingActionButton:
-            provider.isSelectionMode ? null : _buildFab(provider, theme),
-        bottomNavigationBar:
-            provider.isSelectionMode
-                ? _buildSelectionBar(provider, theme)
-                : null,
+        floatingActionButton: provider.isSelectionMode
+            ? null
+            : _buildFab(provider, theme),
+        bottomNavigationBar: provider.isSelectionMode
+            ? _buildSelectionBar(provider, theme)
+            : null,
       ),
     );
   }
@@ -111,7 +139,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       );
     }
 
-    final pathName = provider.currentPath.split('/').last;
+    final pathName = FileUtils.getFileName(provider.currentPath);
 
     return AppBar(
       leading: provider.canGoBack
@@ -124,10 +152,15 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
               onPressed: () => provider.goHome(),
             ),
       title: Text(
-        pathName.isEmpty ? 'File Manager' : pathName,
+        pathName.isEmpty || pathName == '/' ? 'File Manager' : pathName,
         style: const TextStyle(fontWeight: FontWeight.w600),
       ),
       actions: [
+        IconButton(
+          icon: const Icon(Icons.send_to_mobile_outlined),
+          tooltip: 'Copy / Move by Path',
+          onPressed: () => PathTransferDialog.show(context),
+        ),
         IconButton(
           icon: const Icon(Icons.search),
           tooltip: 'Search',
@@ -154,6 +187,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
               case 'hidden':
                 provider.toggleHiddenFiles();
                 break;
+              case 'goto':
+                GoToPathDialog.show(context);
+                break;
               case 'home':
                 provider.goHome();
                 break;
@@ -167,6 +203,15 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
               value: 'hidden',
               checked: provider.showHiddenFiles,
               child: const Text('Show hidden files'),
+            ),
+            const PopupMenuItem(
+              value: 'goto',
+              child: ListTile(
+                leading: Icon(Icons.edit_location_alt_outlined),
+                title: Text('Go to Path'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+              ),
             ),
             const PopupMenuItem(
               value: 'home',
@@ -193,6 +238,46 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
   }
 
   Widget _buildBody(FileManagerProvider provider, ThemeData theme) {
+    if (!_hasPermission) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.folder_off_outlined,
+                size: 72,
+                color: theme.colorScheme.primary,
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Storage Permission Required',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Please allow storage access so the app can browse, copy, move, rename, and manage your files.',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 24),
+              FilledButton.icon(
+                onPressed: _checkPermission,
+                icon: const Icon(Icons.lock_open),
+                label: const Text('Grant Permission'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     if (provider.isLoading) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -296,10 +381,11 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                if (provider.hasClipboard)
+                if (provider.hasClipboard) ...[
                   _buildFabMenuItem(
                     icon: Icons.paste,
-                    label: provider.clipboardOperation == ClipboardOperation.copy
+                    label:
+                        provider.clipboardOperation == ClipboardOperation.copy
                         ? 'Paste (Copy)'
                         : 'Paste (Move)',
                     onTap: () async {
@@ -317,6 +403,17 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                     },
                     theme: theme,
                   ),
+                  const SizedBox(height: 12),
+                ],
+                _buildFabMenuItem(
+                  icon: Icons.send_to_mobile_outlined,
+                  label: 'Copy / Move by Path',
+                  onTap: () {
+                    setState(() => _showFabMenu = false);
+                    PathTransferDialog.show(context);
+                  },
+                  theme: theme,
+                ),
                 const SizedBox(height: 12),
                 _buildFabMenuItem(
                   icon: Icons.create_new_folder,
@@ -329,8 +426,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                       if (!success && mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
-                            content:
-                                Text(provider.error ?? 'Could not create folder'),
+                            content: Text(
+                              provider.error ?? 'Could not create folder',
+                            ),
                             behavior: SnackBarBehavior.floating,
                           ),
                         );
@@ -370,10 +468,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
               ),
             ],
           ),
-          child: Text(
-            label,
-            style: theme.textTheme.labelLarge,
-          ),
+          child: Text(label, style: theme.textTheme.labelLarge),
         ),
         const SizedBox(width: 12),
         FloatingActionButton.small(
@@ -399,7 +494,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       ),
       child: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
@@ -407,12 +502,11 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                 icon: Icons.copy,
                 label: 'Copy',
                 onTap: () {
+                  final count = provider.selectedCount;
                   provider.copyItems(provider.selectedPaths.toList());
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                      content: Text(
-                        '${provider.clipboardItems.length} item(s) copied',
-                      ),
+                      content: Text('$count item(s) copied'),
                       behavior: SnackBarBehavior.floating,
                     ),
                   );
@@ -423,14 +517,24 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                 icon: Icons.drive_file_move_outline,
                 label: 'Move',
                 onTap: () {
+                  final count = provider.selectedCount;
                   provider.moveItems(provider.selectedPaths.toList());
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                      content: Text(
-                        '${provider.clipboardItems.length} item(s) marked for move',
-                      ),
+                      content: Text('$count item(s) marked for move'),
                       behavior: SnackBarBehavior.floating,
                     ),
+                  );
+                },
+                theme: theme,
+              ),
+              _buildBottomAction(
+                icon: Icons.send_to_mobile_outlined,
+                label: 'To Path',
+                onTap: () {
+                  PathTransferDialog.show(
+                    context,
+                    sourcePaths: provider.selectedPaths.toList(),
                   );
                 },
                 theme: theme,
@@ -466,6 +570,15 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                   );
                   if (confirm == true) {
                     await provider.deleteItems(provider.selectedPaths.toList());
+                    if (provider.error != null && mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(provider.error!),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                      provider.clearError();
+                    }
                   }
                 },
                 theme: theme,
@@ -473,9 +586,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
               _buildBottomAction(
                 icon: Icons.more_horiz,
                 label: 'More',
-                onTap: () {
-                  _showMoreOptions(provider, theme);
-                },
+                onTap: () => _showMoreOptions(provider, theme),
                 theme: theme,
               ),
             ],
@@ -496,7 +607,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -536,18 +647,17 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                   onTap: () async {
                     Navigator.pop(ctx);
                     final path = provider.selectedPaths.first;
-                    final currentName = path.split('/').last;
-                    final newName =
-                        await RenameDialog.show(context, currentName);
-                    if (newName != null && newName != currentName) {
-                      final success =
-                          await provider.renameItem(path, newName);
+                    final currentName = FileUtils.getFileName(path);
+                    final newName = await RenameDialog.show(
+                      context,
+                      currentName,
+                    );
+                    if (newName != null && newName != currentName && mounted) {
+                      final success = await provider.renameItem(path, newName);
                       if (!success && mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
-                            content: Text(
-                              provider.error ?? 'Rename failed',
-                            ),
+                            content: Text(provider.error ?? 'Rename failed'),
                             behavior: SnackBarBehavior.floating,
                           ),
                         );

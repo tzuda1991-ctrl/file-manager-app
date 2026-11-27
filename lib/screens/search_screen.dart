@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -131,9 +132,7 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
           const Divider(height: 1),
           // Results
-          Expanded(
-            child: _buildBody(theme, provider),
-          ),
+          Expanded(child: _buildBody(theme, provider)),
         ],
       ),
     );
@@ -215,11 +214,7 @@ class _SearchScreenState extends State<SearchScreen> {
               size: 22,
             ),
           ),
-          title: Text(
-            name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+          title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
           subtitle: Text(
             _shortenPath(parentPath, provider.currentPath),
             style: theme.textTheme.bodySmall?.copyWith(
@@ -242,7 +237,7 @@ class _SearchScreenState extends State<SearchScreen> {
     if (path.startsWith(basePath)) {
       final relative = path.substring(basePath.length);
       if (relative.isEmpty) return './';
-      return '.${relative}';
+      return '.$relative';
     }
     return path;
   }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/file_manager_provider.dart';
+import 'go_to_path_dialog.dart';
 
 class PathBreadcrumb extends StatefulWidget {
   const PathBreadcrumb({super.key});
@@ -69,7 +70,9 @@ class _PathBreadcrumbState extends State<PathBreadcrumb> {
                     Icon(
                       Icons.chevron_right,
                       size: 18,
-                      color: theme.colorScheme.onSurfaceVariant.withOpacity(0.5),
+                      color: theme.colorScheme.onSurfaceVariant.withOpacity(
+                        0.5,
+                      ),
                     ),
                     InkWell(
                       onTap: isLast
@@ -85,8 +88,9 @@ class _PathBreadcrumbState extends State<PathBreadcrumb> {
                           segments[index],
                           style: TextStyle(
                             fontSize: 13,
-                            fontWeight:
-                                isLast ? FontWeight.bold : FontWeight.normal,
+                            fontWeight: isLast
+                                ? FontWeight.bold
+                                : FontWeight.normal,
                             color: isLast
                                 ? theme.colorScheme.primary
                                 : theme.colorScheme.onSurfaceVariant,
@@ -98,6 +102,15 @@ class _PathBreadcrumbState extends State<PathBreadcrumb> {
                 );
               },
             ),
+          ),
+          IconButton(
+            icon: Icon(
+              Icons.edit_location_alt_outlined,
+              size: 20,
+              color: theme.colorScheme.primary,
+            ),
+            tooltip: 'Enter path',
+            onPressed: () => GoToPathDialog.show(context),
           ),
         ],
       ),

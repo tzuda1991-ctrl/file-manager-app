@@ -7,10 +7,7 @@ class SortDialog extends StatelessWidget {
   const SortDialog({super.key});
 
   static Future<void> show(BuildContext context) {
-    return showDialog(
-      context: context,
-      builder: (_) => const SortDialog(),
-    );
+    return showDialog(context: context, builder: (_) => const SortDialog());
   }
 
   @override
@@ -28,7 +25,9 @@ class SortDialog extends StatelessWidget {
             icon: Icons.sort_by_alpha,
             title: 'Name',
             subtitle: provider.sortField == SortField.name
-                ? (provider.sortOrder == SortOrder.ascending ? 'A → Z' : 'Z → A')
+                ? (provider.sortOrder == SortOrder.ascending
+                      ? 'A → Z'
+                      : 'Z → A')
                 : null,
             field: SortField.name,
             isSelected: provider.sortField == SortField.name,
@@ -40,8 +39,8 @@ class SortDialog extends StatelessWidget {
             title: 'Size',
             subtitle: provider.sortField == SortField.size
                 ? (provider.sortOrder == SortOrder.ascending
-                    ? 'Small → Large'
-                    : 'Large → Small')
+                      ? 'Small → Large'
+                      : 'Large → Small')
                 : null,
             field: SortField.size,
             isSelected: provider.sortField == SortField.size,
@@ -53,8 +52,8 @@ class SortDialog extends StatelessWidget {
             title: 'Date',
             subtitle: provider.sortField == SortField.date
                 ? (provider.sortOrder == SortOrder.ascending
-                    ? 'Oldest first'
-                    : 'Newest first')
+                      ? 'Oldest first'
+                      : 'Newest first')
                 : null,
             field: SortField.date,
             isSelected: provider.sortField == SortField.date,
@@ -66,8 +65,8 @@ class SortDialog extends StatelessWidget {
             title: 'Type',
             subtitle: provider.sortField == SortField.type
                 ? (provider.sortOrder == SortOrder.ascending
-                    ? 'A → Z'
-                    : 'Z → A')
+                      ? 'A → Z'
+                      : 'Z → A')
                 : null,
             field: SortField.type,
             isSelected: provider.sortField == SortField.type,
@@ -104,10 +103,7 @@ class SortDialog extends StatelessWidget {
     required ThemeData theme,
   }) {
     return ListTile(
-      leading: Icon(
-        icon,
-        color: isSelected ? theme.colorScheme.primary : null,
-      ),
+      leading: Icon(icon, color: isSelected ? theme.colorScheme.primary : null),
       title: Text(
         title,
         style: TextStyle(

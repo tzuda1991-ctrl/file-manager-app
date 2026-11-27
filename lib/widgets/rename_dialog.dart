@@ -27,10 +27,15 @@ class _RenameDialogState extends State<RenameDialog> {
     // Select the name part (before extension)
     final dotIndex = widget.currentName.lastIndexOf('.');
     if (dotIndex > 0) {
-      _controller.selection = TextSelection(baseOffset: 0, extentOffset: dotIndex);
+      _controller.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: dotIndex,
+      );
     } else {
-      _controller.selection =
-          TextSelection(baseOffset: 0, extentOffset: widget.currentName.length);
+      _controller.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: widget.currentName.length,
+      );
     }
   }
 
@@ -85,10 +90,7 @@ class _RenameDialogState extends State<RenameDialog> {
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
-        FilledButton(
-          onPressed: _submit,
-          child: const Text('Rename'),
-        ),
+        FilledButton(onPressed: _submit, child: const Text('Rename')),
       ],
     );
   }

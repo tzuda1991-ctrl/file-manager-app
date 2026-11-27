@@ -1,8 +1,33 @@
 import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 class FileUtils {
+  static String joinPath(String dir, String name) {
+    final cleanDir = normalizePath(dir);
+    if (cleanDir == '/') return '/$name';
+    return '$cleanDir/$name';
+  }
+
+  static String normalizePath(String rawPath) {
+    var path = rawPath.trim().replaceAll('\\', '/');
+    while (path.contains('//')) {
+      path = path.replaceAll('//', '/');
+    }
+    if (path.length > 1 && path.endsWith('/')) {
+      path = path.substring(0, path.length - 1);
+    }
+    return path;
+  }
+
+  static String getFileName(String path) {
+    final normalized = normalizePath(path);
+    if (normalized == '/') return '/';
+    final idx = normalized.lastIndexOf('/');
+    return idx == -1 ? normalized : normalized.substring(idx + 1);
+  }
+
   static IconData getFileIcon(String extension) {
     switch (extension.toLowerCase()) {
       // Images
@@ -222,18 +247,41 @@ class FileUtils {
   }
 
   static bool isImageFile(String extension) {
-    return ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'svg', 'ico']
-        .contains(extension.toLowerCase());
+    return [
+      'jpg',
+      'jpeg',
+      'png',
+      'gif',
+      'bmp',
+      'webp',
+      'svg',
+      'ico',
+    ].contains(extension.toLowerCase());
   }
 
   static bool isVideoFile(String extension) {
-    return ['mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'webm', '3gp']
-        .contains(extension.toLowerCase());
+    return [
+      'mp4',
+      'mkv',
+      'avi',
+      'mov',
+      'wmv',
+      'flv',
+      'webm',
+      '3gp',
+    ].contains(extension.toLowerCase());
   }
 
   static bool isAudioFile(String extension) {
-    return ['mp3', 'wav', 'flac', 'aac', 'ogg', 'wma', 'm4a']
-        .contains(extension.toLowerCase());
+    return [
+      'mp3',
+      'wav',
+      'flac',
+      'aac',
+      'ogg',
+      'wma',
+      'm4a',
+    ].contains(extension.toLowerCase());
   }
 
   static bool isDocumentFile(String extension) {
@@ -294,6 +342,31 @@ class FileUtils {
     }
 
     return paths;
+  }
+
+  static List<MapEntry<String, String>> getQuickDestinationPaths(
+    String homePath,
+  ) {
+    final suggestions = <MapEntry<String, String>>[
+      MapEntry('Internal Storage', homePath),
+    ];
+
+    const subFolders = ['Download', 'Documents', 'Pictures', 'DCIM', 'Music'];
+    for (final folder in subFolders) {
+      final fullPath = joinPath(homePath, folder);
+      if (Directory(fullPath).existsSync()) {
+        suggestions.add(MapEntry(folder, fullPath));
+      }
+    }
+
+    for (final storagePath in getStoragePaths()) {
+      if (storagePath != homePath) {
+        final label = 'SD (${getFileName(storagePath)})';
+        suggestions.add(MapEntry(label, storagePath));
+      }
+    }
+
+    return suggestions;
   }
 
   static Color getFileColor(String extension) {
