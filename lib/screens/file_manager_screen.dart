@@ -548,7 +548,10 @@ class _FileManagerScreenState extends State<FileManagerScreen>
                       MaterialPageRoute(
                         builder: (_) => ChangeNotifierProvider.value(
                           value: provider,
-                          child: TextEditorScreen(entry: entry),
+                          child: TextEditorScreen(
+                            entry: entry,
+                            initialEditMode: true,
+                          ),
                         ),
                       ),
                     );

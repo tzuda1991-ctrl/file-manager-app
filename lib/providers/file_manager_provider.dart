@@ -1166,25 +1166,27 @@ class FileManagerProvider extends ChangeNotifier {
   }
 
   Future<String?> readTextContent(FileEntry entry) async {
+    const maxTextBytes = 10 * 1024 * 1024; // 10 MB
     try {
       if (entry.source == AccessSource.local &&
           !FileUtils.isRestrictedAndroidPath(entry.path)) {
         final f = File(entry.path);
-        if (await f.length() > 2 * 1024 * 1024) {
-          throw Exception('File is too large (> 2 MB) to edit in text mode');
+        if (await f.length() > maxTextBytes) {
+          throw Exception('File is too large (> 10 MB) for text viewer');
         }
-        return await f.readAsString();
+        final bytes = await f.readAsBytes();
+        return utf8.decode(bytes, allowMalformed: true);
       }
       final tmp = await PrivilegedFsService.prepareTempCopy(entry.path);
       if (tmp == null) return null;
       final f = File(tmp);
-      if (await f.length() > 2 * 1024 * 1024) {
+      if (await f.length() > maxTextBytes) {
         await f.delete();
-        throw Exception('File is too large (> 2 MB) to edit in text mode');
+        throw Exception('File is too large (> 10 MB) for text viewer');
       }
-      final content = await f.readAsString();
+      final bytes = await f.readAsBytes();
       await f.delete();
-      return content;
+      return utf8.decode(bytes, allowMalformed: true);
     } catch (e) {
       rethrow;
     }

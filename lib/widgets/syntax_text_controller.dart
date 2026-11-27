@@ -1,24 +1,6 @@
 import 'package:flutter/material.dart';
 
-class SyntaxTextEditingController extends TextEditingController {
-  String extension;
-  bool syntaxEnabled;
-  bool isDark;
-
-  String? _cachedText;
-  String? _cachedExt;
-  bool? _cachedIsDark;
-  Color? _cachedBaseColor;
-  double? _cachedFontSize;
-  TextSpan? _cachedSpan;
-
-  SyntaxTextEditingController({
-    super.text,
-    required this.extension,
-    this.syntaxEnabled = true,
-    this.isDark = false,
-  });
-
+class SyntaxHighlighter {
   static const Set<String> _luaKeywords = {
     'and',
     'break',
@@ -120,36 +102,20 @@ class SyntaxTextEditingController extends TextEditingController {
     multiLine: true,
   );
 
-  bool _isKeyword(String word) {
+  static bool isKeyword(String word, String extension) {
     final ext = extension.toLowerCase();
     if (ext == 'lua') return _luaKeywords.contains(word);
     if (ext == 'json') return false;
     return _cStyleKeywords.contains(word) || _luaKeywords.contains(word);
   }
 
-  @override
-  TextSpan buildTextSpan({
-    required BuildContext context,
-    TextStyle? style,
-    required bool withComposing,
+  static TextSpan highlightText(
+    String text, {
+    required String extension,
+    required bool isDark,
+    TextStyle? baseStyle,
+    String? searchHighlight,
   }) {
-    if (!syntaxEnabled || text.isEmpty || text.length > 1500000) {
-      return super.buildTextSpan(
-        context: context,
-        style: style,
-        withComposing: withComposing,
-      );
-    }
-
-    if (_cachedSpan != null &&
-        _cachedText == text &&
-        _cachedExt == extension &&
-        _cachedIsDark == isDark &&
-        _cachedBaseColor == style?.color &&
-        _cachedFontSize == style?.fontSize) {
-      return _cachedSpan!;
-    }
-
     final commentColor = isDark
         ? const Color(0xFF7D8590)
         : const Color(0xFF757575);
@@ -168,7 +134,6 @@ class SyntaxTextEditingController extends TextEditingController {
 
     final ext = extension.toLowerCase();
     final isXml = ext == 'xml' || ext == 'html' || ext == 'svg';
-
     final spans = <TextSpan>[];
     int currentIndex = 0;
 
@@ -177,34 +142,34 @@ class SyntaxTextEditingController extends TextEditingController {
         spans.add(
           TextSpan(
             text: text.substring(currentIndex, match.start),
-            style: style,
+            style: baseStyle,
           ),
         );
       }
 
       final token = match.group(0)!;
-      TextStyle? tokenStyle = style;
+      TextStyle? tokenStyle = baseStyle;
 
       if (token.startsWith('--') ||
           token.startsWith('//') ||
           token.startsWith('/*') ||
           token.startsWith('<!--') ||
           (!isXml && token.startsWith('#'))) {
-        tokenStyle = style?.copyWith(color: commentColor);
+        tokenStyle = baseStyle?.copyWith(color: commentColor);
       } else if (token.startsWith('"') || token.startsWith("'")) {
-        tokenStyle = style?.copyWith(color: stringColor);
+        tokenStyle = baseStyle?.copyWith(color: stringColor);
       } else if (_literals.contains(token)) {
-        tokenStyle = style?.copyWith(
+        tokenStyle = baseStyle?.copyWith(
           color: literalColor,
           fontWeight: FontWeight.w600,
         );
-      } else if (_isKeyword(token)) {
-        tokenStyle = style?.copyWith(
+      } else if (isKeyword(token, ext)) {
+        tokenStyle = baseStyle?.copyWith(
           color: keywordColor,
           fontWeight: FontWeight.w600,
         );
       } else if (token.codeUnitAt(0) >= 48 && token.codeUnitAt(0) <= 57) {
-        tokenStyle = style?.copyWith(color: numberColor);
+        tokenStyle = baseStyle?.copyWith(color: numberColor);
       }
 
       spans.add(TextSpan(text: token, style: tokenStyle));
@@ -212,10 +177,62 @@ class SyntaxTextEditingController extends TextEditingController {
     }
 
     if (currentIndex < text.length) {
-      spans.add(TextSpan(text: text.substring(currentIndex), style: style));
+      spans.add(TextSpan(text: text.substring(currentIndex), style: baseStyle));
     }
 
-    final result = TextSpan(style: style, children: spans);
+    return TextSpan(style: baseStyle, children: spans);
+  }
+}
+
+class SyntaxTextEditingController extends TextEditingController {
+  String extension;
+  bool syntaxEnabled;
+  bool isDark;
+
+  String? _cachedText;
+  String? _cachedExt;
+  bool? _cachedIsDark;
+  Color? _cachedBaseColor;
+  double? _cachedFontSize;
+  TextSpan? _cachedSpan;
+
+  SyntaxTextEditingController({
+    super.text,
+    required this.extension,
+    this.syntaxEnabled = true,
+    this.isDark = false,
+  });
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
+    if (!syntaxEnabled || text.isEmpty || text.length > 100000) {
+      return super.buildTextSpan(
+        context: context,
+        style: style,
+        withComposing: withComposing,
+      );
+    }
+
+    if (_cachedSpan != null &&
+        _cachedText == text &&
+        _cachedExt == extension &&
+        _cachedIsDark == isDark &&
+        _cachedBaseColor == style?.color &&
+        _cachedFontSize == style?.fontSize) {
+      return _cachedSpan!;
+    }
+
+    final result = SyntaxHighlighter.highlightText(
+      text,
+      extension: extension,
+      isDark: isDark,
+      baseStyle: style,
+    );
+
     _cachedText = text;
     _cachedExt = extension;
     _cachedIsDark = isDark;
