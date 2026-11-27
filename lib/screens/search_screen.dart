@@ -1,9 +1,9 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../models/file_entry.dart';
 import '../providers/file_manager_provider.dart';
 import '../utils/file_utils.dart';
 
@@ -17,7 +17,7 @@ class SearchScreen extends StatefulWidget {
 class _SearchScreenState extends State<SearchScreen> {
   final _searchController = TextEditingController();
   final _focusNode = FocusNode();
-  List<FileSystemEntity> _results = [];
+  List<FileEntry> _results = [];
   bool _isSearching = false;
   bool _recursive = false;
   Timer? _debounce;
@@ -79,7 +79,8 @@ class _SearchScreenState extends State<SearchScreen> {
           controller: _searchController,
           focusNode: _focusNode,
           decoration: InputDecoration(
-            hintText: 'Search in ${provider.currentPath.split("/").last}...',
+            hintText:
+                'Search in ${FileUtils.getFileName(provider.currentPath)}...',
             border: InputBorder.none,
             filled: false,
           ),
@@ -102,7 +103,6 @@ class _SearchScreenState extends State<SearchScreen> {
       ),
       body: Column(
         children: [
-          // Options bar
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Row(
@@ -131,7 +131,6 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
           ),
           const Divider(height: 1),
-          // Results
           Expanded(child: _buildBody(theme, provider)),
         ],
       ),
@@ -191,30 +190,34 @@ class _SearchScreenState extends State<SearchScreen> {
       itemCount: _results.length,
       itemBuilder: (context, index) {
         final entity = _results[index];
-        final name = entity.path.split(Platform.pathSeparator).last;
-        final isDir = entity is Directory;
-        final ext = FileUtils.getFileExtension(entity.path);
-        final parentPath = entity.parent.path;
+        final ext = entity.extension;
+        final parentPath = entity.parentPath;
 
         return ListTile(
           leading: Container(
             width: 40,
             height: 40,
             decoration: BoxDecoration(
-              color: isDir
+              color: entity.isDirectory
                   ? theme.colorScheme.primaryContainer
                   : FileUtils.getFileColor(ext).withOpacity(0.12),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Icon(
-              isDir ? Icons.folder_rounded : FileUtils.getFileIcon(ext),
-              color: isDir
+              entity.isDirectory
+                  ? Icons.folder_rounded
+                  : FileUtils.getFileIcon(ext),
+              color: entity.isDirectory
                   ? theme.colorScheme.primary
                   : FileUtils.getFileColor(ext),
               size: 22,
             ),
           ),
-          title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+          title: Text(
+            entity.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
           subtitle: Text(
             _shortenPath(parentPath, provider.currentPath),
             style: theme.textTheme.bodySmall?.copyWith(
@@ -224,7 +227,6 @@ class _SearchScreenState extends State<SearchScreen> {
             overflow: TextOverflow.ellipsis,
           ),
           onTap: () {
-            // Navigate to the parent directory of the result
             provider.navigateTo(parentPath);
             Navigator.pop(context);
           },

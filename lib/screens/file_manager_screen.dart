@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../models/file_entry.dart';
 import '../providers/file_manager_provider.dart';
 import '../screens/search_screen.dart';
+import '../services/privileged_fs_service.dart';
 import '../utils/file_utils.dart';
 import '../utils/permission_helper.dart';
 import '../widgets/file_list_item.dart';
@@ -24,6 +26,7 @@ class _FileManagerScreenState extends State<FileManagerScreen>
     with WidgetsBindingObserver {
   bool _hasPermission = true;
   bool _showFabMenu = false;
+  final _subPkgController = TextEditingController();
 
   @override
   void initState() {
@@ -37,26 +40,33 @@ class _FileManagerScreenState extends State<FileManagerScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _subPkgController.dispose();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _syncPermissionOnResume();
+      _syncOnResume();
     }
   }
 
-  Future<void> _syncPermissionOnResume() async {
+  Future<void> _syncOnResume() async {
     final granted = await PermissionHelper.hasStoragePermission();
     if (!mounted) return;
-    if (granted &&
-        (!_hasPermission ||
-            context.read<FileManagerProvider>().error != null)) {
+    final provider = context.read<FileManagerProvider>();
+    await provider.refreshShizukuStatus();
+    if (!mounted) return;
+
+    if (granted && (!_hasPermission || provider.error != null)) {
       setState(() => _hasPermission = true);
-      context.read<FileManagerProvider>().loadDirectory();
+      await provider.loadDirectory();
     } else if (!granted && _hasPermission) {
       setState(() => _hasPermission = false);
+    } else if (provider.needsPrivilegedAccess &&
+        provider.shizukuStatus.running &&
+        provider.shizukuStatus.permitted) {
+      await provider.connectShizuku();
     }
   }
 
@@ -98,6 +108,9 @@ class _FileManagerScreenState extends State<FileManagerScreen>
         body: Column(
           children: [
             const PathBreadcrumb(),
+            if (provider.currentSource != AccessSource.local &&
+                !provider.needsPrivilegedAccess)
+              _buildAccessModeBanner(provider, theme),
             Expanded(
               child: Stack(
                 children: [
@@ -114,6 +127,48 @@ class _FileManagerScreenState extends State<FileManagerScreen>
         bottomNavigationBar: provider.isSelectionMode
             ? _buildSelectionBar(provider, theme)
             : null,
+      ),
+    );
+  }
+
+  Widget _buildAccessModeBanner(FileManagerProvider provider, ThemeData theme) {
+    final isShizuku = provider.currentSource == AccessSource.shizuku;
+    final label = isShizuku
+        ? 'Shizuku Active (UID ${provider.shizukuStatus.uid})'
+        : 'SAF Folder Access Active';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      color: theme.colorScheme.primaryContainer.withOpacity(0.55),
+      child: Row(
+        children: [
+          Icon(
+            isShizuku ? Icons.verified_user_outlined : Icons.folder_shared,
+            size: 16,
+            color: theme.colorScheme.primary,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              label,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: theme.colorScheme.onPrimaryContainer,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          if (!isShizuku &&
+              FileUtils.isRestrictedAndroidPath(provider.currentPath))
+            TextButton(
+              onPressed: () => provider.requestSafForCurrentOrPath(),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: const Text('+ Add App Folder'),
+            ),
+        ],
       ),
     );
   }
@@ -140,6 +195,7 @@ class _FileManagerScreenState extends State<FileManagerScreen>
     }
 
     final pathName = FileUtils.getFileName(provider.currentPath);
+    final shizukuConnected = provider.shizukuStatus.connected;
 
     return AppBar(
       leading: provider.canGoBack
@@ -156,6 +212,16 @@ class _FileManagerScreenState extends State<FileManagerScreen>
         style: const TextStyle(fontWeight: FontWeight.w600),
       ),
       actions: [
+        IconButton(
+          icon: Icon(
+            shizukuConnected
+                ? Icons.admin_panel_settings
+                : Icons.admin_panel_settings_outlined,
+            color: shizukuConnected ? Colors.green : null,
+          ),
+          tooltip: shizukuConnected ? 'Shizuku Connected' : 'Shizuku Settings',
+          onPressed: () => _showShizukuDialog(provider, theme),
+        ),
         IconButton(
           icon: const Icon(Icons.send_to_mobile_outlined),
           tooltip: 'Copy / Move by Path',
@@ -190,6 +256,9 @@ class _FileManagerScreenState extends State<FileManagerScreen>
               case 'goto':
                 GoToPathDialog.show(context);
                 break;
+              case 'shizuku':
+                _showShizukuDialog(provider, theme);
+                break;
               case 'home':
                 provider.goHome();
                 break;
@@ -209,6 +278,15 @@ class _FileManagerScreenState extends State<FileManagerScreen>
               child: ListTile(
                 leading: Icon(Icons.edit_location_alt_outlined),
                 title: Text('Go to Path'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+              ),
+            ),
+            const PopupMenuItem(
+              value: 'shizuku',
+              child: ListTile(
+                leading: Icon(Icons.admin_panel_settings_outlined),
+                title: Text('Shizuku / Deep Access'),
                 dense: true,
                 contentPadding: EdgeInsets.zero,
               ),
@@ -282,6 +360,10 @@ class _FileManagerScreenState extends State<FileManagerScreen>
       return const Center(child: CircularProgressIndicator());
     }
 
+    if (provider.needsPrivilegedAccess) {
+      return _buildRestrictedAccessView(provider, theme);
+    }
+
     if (provider.error != null) {
       return Center(
         child: Padding(
@@ -351,6 +433,326 @@ class _FileManagerScreenState extends State<FileManagerScreen>
         itemBuilder: (context, index) {
           return FileListItem(entity: provider.items[index]);
         },
+      ),
+    );
+  }
+
+  Widget _buildRestrictedAccessView(
+    FileManagerProvider provider,
+    ThemeData theme,
+  ) {
+    final shizuku = provider.shizukuStatus;
+    final normPath = FileUtils.normalizePath(provider.currentPath);
+    final isAndroidDataOrObbRoot =
+        normPath.endsWith('/Android/data') || normPath.endsWith('/Android/obb');
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Card(
+            color: theme.colorScheme.surfaceContainerHigh,
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.lock_outline,
+                        color: theme.colorScheme.primary,
+                        size: 28,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          'Restricted Folder (Android 11–17)',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Android blocks direct access to Android/data and Android/obb on non-root phones. Unlock it using Shizuku (full access) or Folder Picker (SAF).',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          // Option 1: Shizuku
+          Card(
+            color: theme.colorScheme.primaryContainer.withOpacity(0.35),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.admin_panel_settings,
+                        color: theme.colorScheme.primary,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Option 1: Shizuku (Best — Full Access)',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    shizuku.running
+                        ? 'Shizuku service is running! Tap below to grant permission and open this folder.'
+                        : shizuku.installed
+                        ? 'Shizuku is installed but not running. Open Shizuku and start it via Wireless Debugging (no root needed), then come back.'
+                        : 'Install Shizuku (non-root) and start it with Wireless Debugging for full Android/data & Android/obb access on Android 9–17.',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (shizuku.running)
+                        FilledButton.icon(
+                          onPressed: () async {
+                            final status = await provider.connectShizuku();
+                            if (!status.connected && mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Please allow Shizuku permission when prompted',
+                                  ),
+                                  behavior: SnackBarBehavior.floating,
+                                ),
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.bolt),
+                          label: const Text('Connect Shizuku'),
+                        )
+                      else ...[
+                        FilledButton.icon(
+                          onPressed: () => PrivilegedFsService.openShizukuApp(),
+                          icon: const Icon(Icons.open_in_new),
+                          label: Text(
+                            shizuku.installed
+                                ? 'Open Shizuku App'
+                                : 'Get Shizuku',
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () =>
+                              PrivilegedFsService.openWirelessDebugging(),
+                          icon: const Icon(Icons.developer_mode),
+                          label: const Text('Developer Options'),
+                        ),
+                      ],
+                      OutlinedButton.icon(
+                        onPressed: () => provider.loadDirectory(),
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Retry'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          // Option 2: SAF Folder Picker
+          Card(
+            color: theme.colorScheme.surfaceContainerLow,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.folder_shared_outlined,
+                        color: theme.colorScheme.secondary,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Option 2: Folder Picker (SAF — No Shizuku)',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    isAndroidDataOrObbRoot
+                        ? 'Works directly on Android 11–13. On Android 14–17, select an app subfolder below (e.g. com.whatsapp) to grant access without Shizuku.'
+                        : 'Tap below and choose "Use this folder" in the system picker.',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final ok = await provider.requestSafForCurrentOrPath();
+                      if (!ok && mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Folder access was not granted. On Android 14+, try an app subfolder or Shizuku.',
+                            ),
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.folder_open),
+                    label: const Text('Grant Folder Access (SAF)'),
+                  ),
+                  if (isAndroidDataOrObbRoot) ...[
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _subPkgController,
+                            decoration: const InputDecoration(
+                              labelText: 'App Package Folder',
+                              hintText: 'e.g. com.whatsapp',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.tonal(
+                          onPressed: () async {
+                            final pkg = _subPkgController.text.trim();
+                            if (pkg.isEmpty) return;
+                            final subPath = FileUtils.joinPath(normPath, pkg);
+                            await provider.navigateTo(subPath);
+                            if (mounted &&
+                                provider.needsPrivilegedAccess &&
+                                !provider.shizukuStatus.connected) {
+                              await provider.requestSafForCurrentOrPath(
+                                subPath,
+                              );
+                            }
+                          },
+                          child: const Text('Open'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showShizukuDialog(FileManagerProvider provider, ThemeData theme) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            final status = context.watch<FileManagerProvider>().shizukuStatus;
+            return AlertDialog(
+              icon: Icon(
+                status.connected
+                    ? Icons.verified_user
+                    : Icons.admin_panel_settings_outlined,
+                color: status.connected
+                    ? Colors.green
+                    : theme.colorScheme.primary,
+              ),
+              title: const Text('Shizuku Deep Access'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _statusRow('Shizuku Installed', status.installed),
+                  _statusRow('Shizuku Running', status.running),
+                  _statusRow('Permission Granted', status.permitted),
+                  _statusRow('Bridge Connected', status.connected),
+                  if (status.connected)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        'Running with UID ${status.uid}',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: Colors.green,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Shizuku lets non-root Android 9–17 phones browse, copy, move, rename, and delete inside Android/data and Android/obb.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                if (!status.running)
+                  TextButton(
+                    onPressed: () {
+                      PrivilegedFsService.openShizukuApp();
+                    },
+                    child: Text(
+                      status.installed ? 'Open Shizuku' : 'Get Shizuku',
+                    ),
+                  ),
+                if (status.running && !status.connected)
+                  FilledButton(
+                    onPressed: () async {
+                      await provider.connectShizuku();
+                      if (ctx.mounted) {
+                        setDialogState(() {});
+                      }
+                    },
+                    child: const Text('Connect'),
+                  ),
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Close'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _statusRow(String label, bool ok) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          Icon(
+            ok ? Icons.check_circle : Icons.cancel_outlined,
+            size: 18,
+            color: ok ? Colors.green : Colors.grey,
+          ),
+          const SizedBox(width: 8),
+          Text(label),
+        ],
       ),
     );
   }
@@ -501,30 +903,34 @@ class _FileManagerScreenState extends State<FileManagerScreen>
               _buildBottomAction(
                 icon: Icons.copy,
                 label: 'Copy',
-                onTap: () {
+                onTap: () async {
                   final count = provider.selectedCount;
-                  provider.copyItems(provider.selectedPaths.toList());
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('$count item(s) copied'),
-                      behavior: SnackBarBehavior.floating,
-                    ),
-                  );
+                  await provider.copyItems(provider.selectedPaths.toList());
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('$count item(s) copied'),
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                  }
                 },
                 theme: theme,
               ),
               _buildBottomAction(
                 icon: Icons.drive_file_move_outline,
                 label: 'Move',
-                onTap: () {
+                onTap: () async {
                   final count = provider.selectedCount;
-                  provider.moveItems(provider.selectedPaths.toList());
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('$count item(s) marked for move'),
-                      behavior: SnackBarBehavior.floating,
-                    ),
-                  );
+                  await provider.moveItems(provider.selectedPaths.toList());
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('$count item(s) marked for move'),
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                  }
                 },
                 theme: theme,
               ),

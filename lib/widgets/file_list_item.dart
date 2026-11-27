@@ -1,19 +1,15 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../models/file_entry.dart';
 import '../providers/file_manager_provider.dart';
 import '../utils/file_utils.dart';
 import '../widgets/file_options_dialog.dart';
 
 class FileListItem extends StatelessWidget {
-  final FileSystemEntity entity;
+  final FileEntry entity;
 
   const FileListItem({super.key, required this.entity});
-
-  String get _name => entity.path.split(Platform.pathSeparator).last;
-  bool get _isDirectory => entity is Directory;
 
   @override
   Widget build(BuildContext context) {
@@ -21,7 +17,7 @@ class FileListItem extends StatelessWidget {
     final theme = Theme.of(context);
     final isSelected = provider.selectedPaths.contains(entity.path);
     final isSelectionMode = provider.isSelectionMode;
-    final ext = FileUtils.getFileExtension(entity.path);
+    final ext = entity.extension;
 
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
@@ -33,7 +29,7 @@ class FileListItem extends StatelessWidget {
         onTap: () {
           if (isSelectionMode) {
             provider.toggleSelect(entity.path);
-          } else if (_isDirectory) {
+          } else if (entity.isDirectory) {
             provider.navigateTo(entity.path);
           } else {
             FileOptionsDialog.show(context, entity);
@@ -48,34 +44,32 @@ class FileListItem extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           child: Row(
             children: [
-              // Icon
               Container(
                 width: 44,
                 height: 44,
                 decoration: BoxDecoration(
-                  color: _isDirectory
+                  color: entity.isDirectory
                       ? theme.colorScheme.primaryContainer
                       : FileUtils.getFileColor(ext).withOpacity(0.12),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Icon(
-                  _isDirectory
+                  entity.isDirectory
                       ? Icons.folder_rounded
                       : FileUtils.getFileIcon(ext),
-                  color: _isDirectory
+                  color: entity.isDirectory
                       ? theme.colorScheme.primary
                       : FileUtils.getFileColor(ext),
                   size: 24,
                 ),
               ),
               const SizedBox(width: 14),
-              // Name and subtitle
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      _name,
+                      entity.name,
                       style: theme.textTheme.bodyMedium?.copyWith(
                         fontWeight: FontWeight.w500,
                       ),
@@ -95,7 +89,6 @@ class FileListItem extends StatelessWidget {
                   ],
                 ),
               ),
-              // Trailing
               if (isSelectionMode)
                 Checkbox(
                   value: isSelected,
@@ -104,17 +97,21 @@ class FileListItem extends StatelessWidget {
                     borderRadius: BorderRadius.circular(4),
                   ),
                 )
-              else if (!_isDirectory)
+              else if (!entity.isDirectory)
                 IconButton(
                   icon: const Icon(Icons.more_vert, size: 20),
                   onPressed: () => FileOptionsDialog.show(context, entity),
                   visualDensity: VisualDensity.compact,
                 )
               else
-                Icon(
-                  Icons.chevron_right,
-                  size: 20,
-                  color: theme.colorScheme.onSurfaceVariant.withOpacity(0.5),
+                IconButton(
+                  icon: Icon(
+                    Icons.more_vert,
+                    size: 20,
+                    color: theme.colorScheme.onSurfaceVariant.withOpacity(0.7),
+                  ),
+                  onPressed: () => FileOptionsDialog.show(context, entity),
+                  visualDensity: VisualDensity.compact,
                 ),
             ],
           ),
@@ -124,12 +121,18 @@ class FileListItem extends StatelessWidget {
   }
 
   String _buildSubtitle(FileManagerProvider provider) {
-    if (_isDirectory) {
-      final count = provider.getDirectoryItemCount(entity as Directory);
-      return '$count item${count == 1 ? '' : 's'}';
+    if (entity.isDirectory) {
+      final count = provider.getDirectoryItemCount(entity);
+      if (count >= 0) {
+        return '$count item${count == 1 ? '' : 's'}';
+      }
+      if (entity.modified.year > 1970) {
+        return 'Folder  •  ${FileUtils.formatDate(entity.modified)}';
+      }
+      return 'Folder';
     } else {
-      final size = FileUtils.formatFileSize(provider.getFileSize(entity));
-      final date = FileUtils.formatDate(provider.getFileDate(entity));
+      final size = FileUtils.formatFileSize(entity.size);
+      final date = FileUtils.formatDate(entity.modified);
       return '$size  •  $date';
     }
   }

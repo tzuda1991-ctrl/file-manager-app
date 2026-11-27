@@ -28,6 +28,11 @@ class FileUtils {
     return idx == -1 ? normalized : normalized.substring(idx + 1);
   }
 
+  static bool isRestrictedAndroidPath(String rawPath) {
+    final path = normalizePath(rawPath).toLowerCase();
+    return path.contains('/android/data') || path.contains('/android/obb');
+  }
+
   static IconData getFileIcon(String extension) {
     switch (extension.toLowerCase()) {
       // Images
@@ -351,7 +356,15 @@ class FileUtils {
       MapEntry('Internal Storage', homePath),
     ];
 
-    const subFolders = ['Download', 'Documents', 'Pictures', 'DCIM', 'Music'];
+    const subFolders = [
+      'Download',
+      'Documents',
+      'Pictures',
+      'DCIM',
+      'Music',
+      'Android/data',
+      'Android/obb',
+    ];
     for (final folder in subFolders) {
       final fullPath = joinPath(homePath, folder);
       if (Directory(fullPath).existsSync()) {
