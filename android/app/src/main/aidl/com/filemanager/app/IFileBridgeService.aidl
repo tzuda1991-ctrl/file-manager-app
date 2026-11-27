@@ -2,16 +2,16 @@ package com.filemanager.app;
 
 interface IFileBridgeService {
     void destroy() = 16777114;
-    void exit();
-    int fetchUid();
-    String listDirPage(String path, boolean showHidden, int offset, int limit);
-    String statPath(String path);
-    boolean exists(String path);
-    boolean isDirectory(String path);
-    boolean mkdirs(String path);
-    boolean deletePath(String path);
-    boolean renamePath(String oldPath, String newPath);
-    boolean copyPath(String srcPath, String destPath);
-    boolean movePath(String srcPath, String destPath);
-    String searchFiles(String basePath, String query, boolean recursive, int limit);
+    void exit() = 1;
+    int fetchUid() = 2;
+    String listDirPage(String path, boolean showHidden, int offset, int limit) = 3;
+    String statPath(String path) = 4;
+    boolean exists(String path) = 5;
+    boolean isDirectory(String path) = 6;
+    boolean mkdirs(String path) = 7;
+    boolean deletePath(String path) = 8;
+    boolean renamePath(String oldPath, String newPath) = 9;
+    boolean copyPath(String srcPath, String destPath) = 10;
+    boolean movePath(String srcPath, String destPath) = 11;
+    String searchFiles(String basePath, String query, boolean recursive, int limit) = 12;
 }
