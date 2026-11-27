@@ -21,7 +21,6 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
   final _findController = TextEditingController();
   final _replaceController = TextEditingController();
   final _editorScrollController = ScrollController();
-  final _gutterScrollController = ScrollController();
   final _focusNode = FocusNode();
 
   bool _isLoading = true;
@@ -32,14 +31,24 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
   bool _syntaxEnabled = true;
   bool _readOnly = false;
   bool _showSearchBar = false;
-  bool _syncingScroll = false;
   double _fontSize = 13.5;
   int _cursorLine = 1;
   int _cursorCol = 1;
   String? _loadError;
   String _originalText = '';
 
+  // Cached line wrapping data for zero-lag scrolling & cursor moves
+  String? _cachedWrapText;
+  bool? _cachedWordWrap;
+  double? _cachedWrapWidth;
+  double? _cachedWrapFontSize;
+  double? _cachedTextScale;
+  List<String> _cachedLines = const [''];
+  List<int> _cachedVisualStartRows = const [0, 1];
+
   static const double _lineHeightFactor = 1.45;
+  static const double _editorPadH = 8.0;
+  static const double _editorPadV = 8.0;
   static const List<String> _quickSymbols = [
     '→',
     '/',
@@ -72,31 +81,18 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
       extension: widget.entry.extension,
       syntaxEnabled: _syntaxEnabled,
     );
-    _editorScrollController.addListener(_onEditorScroll);
     _loadFile();
   }
 
   @override
   void dispose() {
-    _editorScrollController.removeListener(_onEditorScroll);
     _controller.dispose();
     _undoController.dispose();
     _findController.dispose();
     _replaceController.dispose();
     _editorScrollController.dispose();
-    _gutterScrollController.dispose();
     _focusNode.dispose();
     super.dispose();
-  }
-
-  void _onEditorScroll() {
-    if (_syncingScroll || !_gutterScrollController.hasClients) return;
-    _syncingScroll = true;
-    final max = _gutterScrollController.position.maxScrollExtent;
-    _gutterScrollController.jumpTo(
-      _editorScrollController.offset.clamp(0.0, max),
-    );
-    _syncingScroll = false;
   }
 
   Future<void> _loadFile() async {
@@ -273,7 +269,10 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
     _controller.selection = TextSelection.collapsed(offset: offset);
     _focusNode.requestFocus();
     if (_editorScrollController.hasClients) {
-      final approxY = (clampedLine - 1) * (_fontSize * _lineHeightFactor);
+      final visualRow = (clampedLine - 1 < _cachedVisualStartRows.length)
+          ? _cachedVisualStartRows[clampedLine - 1]
+          : clampedLine - 1;
+      final approxY = visualRow * (_fontSize * _lineHeightFactor);
       _editorScrollController.animateTo(
         approxY.clamp(0.0, _editorScrollController.position.maxScrollExtent),
         duration: const Duration(milliseconds: 250),
@@ -317,6 +316,10 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
     _controller.isDark = isDark;
     _controller.syntaxEnabled = _syntaxEnabled;
 
+    final onAppBar =
+        theme.appBarTheme.foregroundColor ?? theme.colorScheme.onSurface;
+    final disabledOnAppBar = onAppBar.withOpacity(0.35);
+
     return PopScope(
       canPop: !_hasChanges,
       onPopInvokedWithResult: (didPop, result) async {
@@ -330,7 +333,12 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
           titleSpacing: 0,
           actions: [
             IconButton(
-              icon: const Icon(Icons.format_list_numbered),
+              icon: Icon(
+                Icons.format_list_numbered,
+                color: (_isLoading || _loadError != null)
+                    ? disabledOnAppBar
+                    : onAppBar,
+              ),
               tooltip: 'Go to line',
               onPressed: _isLoading || _loadError != null
                   ? null
@@ -343,14 +351,20 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
-                      icon: const Icon(Icons.undo),
+                      icon: Icon(
+                        Icons.undo,
+                        color: undoVal.canUndo ? onAppBar : disabledOnAppBar,
+                      ),
                       tooltip: 'Undo',
                       onPressed: undoVal.canUndo
                           ? () => _undoController.undo()
                           : null,
                     ),
                     IconButton(
-                      icon: const Icon(Icons.redo),
+                      icon: Icon(
+                        Icons.redo,
+                        color: undoVal.canRedo ? onAppBar : disabledOnAppBar,
+                      ),
                       tooltip: 'Redo',
                       onPressed: undoVal.canRedo
                           ? () => _undoController.redo()
@@ -362,14 +376,19 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
             ),
             IconButton(
               icon: _isSaving
-                  ? const SizedBox(
+                  ? SizedBox(
                       width: 18,
                       height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: onAppBar,
+                      ),
                     )
                   : Icon(
                       Icons.save,
-                      color: _hasChanges ? Colors.amberAccent : null,
+                      color: (_isLoading || _loadError != null)
+                          ? disabledOnAppBar
+                          : (_hasChanges ? Colors.amberAccent : onAppBar),
                     ),
               tooltip: 'Save',
               onPressed: _isSaving || _isLoading || _loadError != null
@@ -377,7 +396,10 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
                   : _save,
             ),
             IconButton(
-              icon: Icon(_readOnly ? Icons.lock_outline : Icons.edit),
+              icon: Icon(
+                _readOnly ? Icons.lock_outline : Icons.edit,
+                color: onAppBar,
+              ),
               tooltip: _readOnly ? 'Tap to unlock editing' : 'Lock read-only',
               onPressed: () {
                 setState(() => _readOnly = !_readOnly);
@@ -596,6 +618,12 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
       height: _lineHeightFactor,
       color: isDark ? const Color(0xFFE6EDF3) : const Color(0xFF212121),
     );
+    final strutStyle = StrutStyle(
+      fontFamily: 'monospace',
+      fontSize: _fontSize,
+      height: _lineHeightFactor,
+      forceStrutHeight: true,
+    );
 
     final textField = TextField(
       controller: _controller,
@@ -607,10 +635,14 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
       expands: true,
       textAlignVertical: TextAlignVertical.top,
       style: codeStyle,
+      strutStyle: strutStyle,
       decoration: const InputDecoration(
         border: InputBorder.none,
         filled: false,
-        contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        contentPadding: EdgeInsets.symmetric(
+          horizontal: _editorPadH,
+          vertical: _editorPadV,
+        ),
         isCollapsed: true,
       ),
     );
@@ -626,18 +658,23 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        const gutterWidth = 44.0;
-        final editorWidth = (constraints.maxWidth - gutterWidth - 17).clamp(
-          120.0,
-          2400.0,
+        const gutterWidth = 48.0;
+        final editorWidth =
+            (constraints.maxWidth - gutterWidth - (_editorPadH * 2) - 3.0)
+                .clamp(120.0, 2400.0);
+
+        _ensureWrapCache(
+          text: _controller.text,
+          style: codeStyle,
+          strutStyle: strutStyle,
+          maxWidth: editorWidth,
         );
-        final lines = _controller.text.split('\n');
-        final lineCounts = _computeVisualLineCounts(
-          lines,
-          codeStyle,
-          editorWidth,
-        );
+
         final singleLineHeight = _fontSize * _lineHeightFactor;
+        final gutterColor = isDark
+            ? const Color(0xFF1A1A1A)
+            : const Color(0xFFF7F7F7);
+        final numColor = theme.colorScheme.onSurfaceVariant.withOpacity(0.65);
 
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -645,35 +682,27 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
             Container(
               width: gutterWidth,
               decoration: BoxDecoration(
-                color: isDark
-                    ? const Color(0xFF1A1A1A)
-                    : const Color(0xFFF7F7F7),
+                color: gutterColor,
                 border: Border(
                   right: BorderSide(color: theme.dividerColor, width: 0.7),
                 ),
               ),
-              child: ListView.builder(
-                controller: _gutterScrollController,
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                itemCount: lines.length,
-                itemBuilder: (_, idx) {
-                  final visualRows = lineCounts[idx];
-                  return SizedBox(
-                    height: singleLineHeight * visualRows,
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: Align(
-                        alignment: Alignment.topRight,
-                        child: Text(
-                          '${idx + 1}',
-                          style: TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: _fontSize * 0.85,
-                            height: _lineHeightFactor / 0.85,
-                            color: theme.colorScheme.onSurfaceVariant
-                                .withOpacity(0.65),
-                          ),
-                        ),
+              child: AnimatedBuilder(
+                animation: _editorScrollController,
+                builder: (_, __) {
+                  final scrollOffset = _editorScrollController.hasClients
+                      ? _editorScrollController.offset
+                      : 0.0;
+                  return ClipRect(
+                    child: CustomPaint(
+                      painter: _LineNumberPainter(
+                        visualStartRows: _cachedVisualStartRows,
+                        lineCount: _cachedLines.length,
+                        scrollOffset: scrollOffset,
+                        topPadding: _editorPadV,
+                        rowHeight: singleLineHeight,
+                        fontSize: _fontSize * 0.85,
+                        textColor: numColor,
                       ),
                     ),
                   );
@@ -694,27 +723,133 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
     );
   }
 
-  List<int> _computeVisualLineCounts(
-    List<String> lines,
-    TextStyle style,
-    double maxWidth,
-  ) {
-    if (!_wordWrap || lines.length > 2500) {
-      return List<int>.filled(lines.length, 1);
+  void _ensureWrapCache({
+    required String text,
+    required TextStyle style,
+    required StrutStyle strutStyle,
+    required double maxWidth,
+  }) {
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    if (_cachedWrapText == text &&
+        _cachedWordWrap == _wordWrap &&
+        _cachedWrapWidth == maxWidth &&
+        _cachedWrapFontSize == _fontSize &&
+        _cachedTextScale == textScale) {
+      return;
     }
-    final painter = TextPainter(
-      textDirection: TextDirection.ltr,
-      textScaler: MediaQuery.textScalerOf(context),
+
+    final lines = text.split('\n');
+    final starts = List<int>.filled(lines.length + 1, 0);
+
+    if (!_wordWrap || lines.length > 25000) {
+      for (int i = 0; i < lines.length; i++) {
+        starts[i + 1] = i + 1;
+      }
+    } else {
+      final painter = TextPainter(
+        textDirection: TextDirection.ltr,
+        textScaler: MediaQuery.textScalerOf(context),
+        strutStyle: strutStyle,
+      );
+      // Fast monospace width pre-filter avoids TextPainter layout on short lines
+      final safeChars = (maxWidth / (_fontSize * 0.66)).floor() - 1;
+      int running = 0;
+      for (int i = 0; i < lines.length; i++) {
+        final l = lines[i];
+        int visualRows = 1;
+        if (l.isNotEmpty && l.length > safeChars) {
+          painter.text = TextSpan(text: l, style: style);
+          painter.layout(maxWidth: maxWidth);
+          final metrics = painter.computeLineMetrics();
+          if (metrics.length > 1) {
+            visualRows = metrics.length;
+          }
+        }
+        running += visualRows;
+        starts[i + 1] = running;
+      }
+    }
+
+    _cachedWrapText = text;
+    _cachedWordWrap = _wordWrap;
+    _cachedWrapWidth = maxWidth;
+    _cachedWrapFontSize = _fontSize;
+    _cachedTextScale = textScale;
+    _cachedLines = lines;
+    _cachedVisualStartRows = starts;
+  }
+}
+
+class _LineNumberPainter extends CustomPainter {
+  final List<int> visualStartRows;
+  final int lineCount;
+  final double scrollOffset;
+  final double topPadding;
+  final double rowHeight;
+  final double fontSize;
+  final Color textColor;
+
+  const _LineNumberPainter({
+    required this.visualStartRows,
+    required this.lineCount,
+    required this.scrollOffset,
+    required this.topPadding,
+    required this.rowHeight,
+    required this.fontSize,
+    required this.textColor,
+  });
+
+  int _findFirstLineAtRow(int targetRow) {
+    int lo = 0;
+    int hi = lineCount - 1;
+    while (lo < hi) {
+      final mid = (lo + hi + 1) >> 1;
+      if (visualStartRows[mid] <= targetRow) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return lo;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (lineCount <= 0 || rowHeight <= 0) return;
+
+    final firstRow = ((scrollOffset - topPadding) / rowHeight).floor().clamp(
+      0,
+      visualStartRows[lineCount],
     );
-    final result = List<int>.filled(lines.length, 1);
-    for (int i = 0; i < lines.length; i++) {
-      final l = lines[i];
-      if (l.isEmpty) continue;
-      painter.text = TextSpan(text: l, style: style);
-      painter.layout(maxWidth: maxWidth);
-      final metrics = painter.computeLineMetrics();
-      result[i] = metrics.isEmpty ? 1 : metrics.length;
+    final lastRow = ((scrollOffset + size.height - topPadding) / rowHeight)
+        .ceil();
+
+    int lineIdx = _findFirstLineAtRow(firstRow);
+    final painter = TextPainter(textDirection: TextDirection.ltr);
+    final style = TextStyle(
+      fontFamily: 'monospace',
+      fontSize: fontSize,
+      color: textColor,
+    );
+
+    while (lineIdx < lineCount && visualStartRows[lineIdx] <= lastRow) {
+      final y =
+          topPadding + visualStartRows[lineIdx] * rowHeight - scrollOffset;
+      painter.text = TextSpan(text: '${lineIdx + 1}', style: style);
+      painter.layout();
+      final dy = y + ((rowHeight - painter.height) / 2);
+      painter.paint(canvas, Offset(size.width - painter.width - 6, dy));
+      lineIdx++;
     }
-    return result;
+  }
+
+  @override
+  bool shouldRepaint(covariant _LineNumberPainter oldDelegate) {
+    return oldDelegate.scrollOffset != scrollOffset ||
+        oldDelegate.visualStartRows != visualStartRows ||
+        oldDelegate.lineCount != lineCount ||
+        oldDelegate.rowHeight != rowHeight ||
+        oldDelegate.fontSize != fontSize ||
+        oldDelegate.textColor != textColor;
   }
 }

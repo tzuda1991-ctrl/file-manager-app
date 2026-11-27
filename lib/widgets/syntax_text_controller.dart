@@ -5,6 +5,13 @@ class SyntaxTextEditingController extends TextEditingController {
   bool syntaxEnabled;
   bool isDark;
 
+  String? _cachedText;
+  String? _cachedExt;
+  bool? _cachedIsDark;
+  Color? _cachedBaseColor;
+  double? _cachedFontSize;
+  TextSpan? _cachedSpan;
+
   SyntaxTextEditingController({
     super.text,
     required this.extension,
@@ -126,12 +133,21 @@ class SyntaxTextEditingController extends TextEditingController {
     TextStyle? style,
     required bool withComposing,
   }) {
-    if (!syntaxEnabled || text.isEmpty || text.length > 180000) {
+    if (!syntaxEnabled || text.isEmpty || text.length > 1500000) {
       return super.buildTextSpan(
         context: context,
         style: style,
         withComposing: withComposing,
       );
+    }
+
+    if (_cachedSpan != null &&
+        _cachedText == text &&
+        _cachedExt == extension &&
+        _cachedIsDark == isDark &&
+        _cachedBaseColor == style?.color &&
+        _cachedFontSize == style?.fontSize) {
+      return _cachedSpan!;
     }
 
     final commentColor = isDark
@@ -199,6 +215,13 @@ class SyntaxTextEditingController extends TextEditingController {
       spans.add(TextSpan(text: text.substring(currentIndex), style: style));
     }
 
-    return TextSpan(style: style, children: spans);
+    final result = TextSpan(style: style, children: spans);
+    _cachedText = text;
+    _cachedExt = extension;
+    _cachedIsDark = isDark;
+    _cachedBaseColor = style?.color;
+    _cachedFontSize = style?.fontSize;
+    _cachedSpan = result;
+    return result;
   }
 }
