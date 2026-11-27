@@ -1,9 +1,11 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../models/file_entry.dart';
+import '../models/pane_state.dart';
 import '../services/privileged_fs_service.dart';
 import '../utils/file_utils.dart';
 
@@ -29,9 +31,18 @@ class TransferResult {
 
 class FileManagerProvider extends ChangeNotifier {
   String _homePath = '/storage/emulated/0';
-  String _currentPath = '/storage/emulated/0';
-  List<FileEntry> _items = [];
-  final Set<String> _selectedPaths = {};
+  late final PaneState leftPane = PaneState(
+    id: 'left',
+    currentPath: '/storage/emulated/0',
+  );
+  late final PaneState rightPane = PaneState(
+    id: 'right',
+    currentPath: '/storage/emulated/0',
+  );
+  String _activePaneId = 'left';
+  bool _isDualPane = true;
+  AppThemeStyle _themeStyle = AppThemeStyle.mtClassic;
+
   final Map<String, int> _dirItemCounts = {};
   List<FileEntry> _clipboardItems = [];
   ClipboardOperation _clipboardOperation = ClipboardOperation.copy;
@@ -39,41 +50,54 @@ class FileManagerProvider extends ChangeNotifier {
   SortOrder _sortOrder = SortOrder.ascending;
   bool _foldersFirst = true;
   bool _showHiddenFiles = false;
-  bool _isLoading = false;
-  bool _needsPrivilegedAccess = false;
-  AccessSource _currentSource = AccessSource.local;
   ShizukuStatus _shizukuStatus = const ShizukuStatus();
-  String? _error;
-  final List<String> _navigationHistory = [];
+  DiskSpaceInfo _diskSpace = const DiskSpaceInfo();
+  List<BookmarkEntry> _bookmarks = [];
+  String? _settingsFilePath;
 
-  // Getters
+  // Pane getters
+  PaneState get activePane => _activePaneId == 'right' ? rightPane : leftPane;
+  PaneState get inactivePane => _activePaneId == 'right' ? leftPane : rightPane;
+  String get activePaneId => _activePaneId;
+  bool get isDualPane => _isDualPane;
+  AppThemeStyle get themeStyle => _themeStyle;
+  DiskSpaceInfo get diskSpace => _diskSpace;
+  List<BookmarkEntry> get bookmarks => List.unmodifiable(_bookmarks);
+
+  // Active pane shortcut getters
   String get homePath => _homePath;
-  String get currentPath => _currentPath;
-  List<FileEntry> get items => _items;
-  Set<String> get selectedPaths => _selectedPaths;
+  String get currentPath => activePane.currentPath;
+  List<FileEntry> get items => activePane.items;
+  Set<String> get selectedPaths => activePane.selectedPaths;
   List<FileEntry> get clipboardItems => _clipboardItems;
   ClipboardOperation get clipboardOperation => _clipboardOperation;
   SortField get sortField => _sortField;
   SortOrder get sortOrder => _sortOrder;
   bool get foldersFirst => _foldersFirst;
   bool get showHiddenFiles => _showHiddenFiles;
-  bool get isLoading => _isLoading;
-  bool get needsPrivilegedAccess => _needsPrivilegedAccess;
-  AccessSource get currentSource => _currentSource;
+  bool get isLoading => activePane.isLoading;
+  bool get needsPrivilegedAccess => activePane.needsPrivilegedAccess;
+  AccessSource get currentSource => activePane.currentSource;
   ShizukuStatus get shizukuStatus => _shizukuStatus;
-  String? get error => _error;
+  String? get error => activePane.error;
   bool get hasClipboard => _clipboardItems.isNotEmpty;
-  bool get isSelectionMode => _selectedPaths.isNotEmpty;
-  int get selectedCount => _selectedPaths.length;
-  bool get canGoBack => _currentPath != _homePath && _currentPath != '/';
+  bool get isSelectionMode => activePane.isSelectionMode;
+  int get selectedCount => activePane.selectedCount;
+  bool get canGoBack =>
+      activePane.currentPath != _homePath && activePane.currentPath != '/';
 
   List<String> get pathSegments {
-    return _currentPath.split('/').where((s) => s.isNotEmpty).toList();
+    return activePane.currentPath
+        .split('/')
+        .where((s) => s.isNotEmpty)
+        .toList();
   }
 
   FileManagerProvider() {
     _init();
   }
+
+  PaneState paneById(String id) => id == 'right' ? rightPane : leftPane;
 
   Future<void> _init() async {
     try {
@@ -84,15 +108,160 @@ class FileManagerProvider extends ChangeNotifier {
           final rootPath = dir.path.substring(0, androidIndex);
           if (Directory(rootPath).existsSync()) {
             _homePath = rootPath;
-            _currentPath = rootPath;
           }
         }
       }
     } catch (_) {
       _homePath = '/storage/emulated/0';
-      _currentPath = '/storage/emulated/0';
     }
-    await loadDirectory();
+
+    leftPane.currentPath = _homePath;
+    rightPane.currentPath = _homePath;
+    await _loadSettings();
+    await refreshDiskSpace();
+    await Future.wait([loadPane(leftPane), loadPane(rightPane)]);
+  }
+
+  Future<void> _loadSettings() async {
+    try {
+      final supportDir = await getApplicationSupportDirectory();
+      _settingsFilePath = FileUtils.joinPath(supportDir.path, 'settings.json');
+      final file = File(_settingsFilePath!);
+      if (file.existsSync()) {
+        final data = jsonDecode(await file.readAsString());
+        if (data is Map<String, dynamic>) {
+          _isDualPane = data['isDualPane'] as bool? ?? true;
+          _showHiddenFiles = data['showHiddenFiles'] as bool? ?? false;
+          final themeName = data['themeStyle'] as String? ?? 'mtClassic';
+          _themeStyle = AppThemeStyle.values.firstWhere(
+            (e) => e.name == themeName,
+            orElse: () => AppThemeStyle.mtClassic,
+          );
+          final lp = data['leftPath'] as String?;
+          final rp = data['rightPath'] as String?;
+          if (lp != null && lp.isNotEmpty) leftPane.currentPath = lp;
+          if (rp != null && rp.isNotEmpty) rightPane.currentPath = rp;
+          final rawBookmarks = data['bookmarks'] as List<dynamic>?;
+          if (rawBookmarks != null) {
+            _bookmarks = rawBookmarks
+                .whereType<Map<String, dynamic>>()
+                .map(BookmarkEntry.fromJson)
+                .toList();
+          }
+        }
+      }
+    } catch (_) {}
+
+    if (_bookmarks.isEmpty) {
+      _bookmarks = [
+        BookmarkEntry(name: 'Internal Storage', path: _homePath),
+        BookmarkEntry(
+          name: 'Download',
+          path: FileUtils.joinPath(_homePath, 'Download'),
+        ),
+        BookmarkEntry(
+          name: 'Documents',
+          path: FileUtils.joinPath(_homePath, 'Documents'),
+        ),
+        BookmarkEntry(
+          name: 'Android/data',
+          path: FileUtils.joinPath(_homePath, 'Android/data'),
+        ),
+        BookmarkEntry(
+          name: 'Android/obb',
+          path: FileUtils.joinPath(_homePath, 'Android/obb'),
+        ),
+      ];
+    }
+  }
+
+  Future<void> _saveSettings() async {
+    final path = _settingsFilePath;
+    if (path == null) return;
+    try {
+      final payload = {
+        'isDualPane': _isDualPane,
+        'showHiddenFiles': _showHiddenFiles,
+        'themeStyle': _themeStyle.name,
+        'leftPath': leftPane.currentPath,
+        'rightPath': rightPane.currentPath,
+        'bookmarks': _bookmarks.map((b) => b.toJson()).toList(),
+      };
+      await File(path).writeAsString(jsonEncode(payload));
+    } catch (_) {}
+  }
+
+  void setActivePane(String paneId) {
+    if (_activePaneId == paneId) return;
+    _activePaneId = paneId;
+    notifyListeners();
+    refreshDiskSpace();
+  }
+
+  void toggleDualPane() {
+    _isDualPane = !_isDualPane;
+    _saveSettings();
+    notifyListeners();
+  }
+
+  void setThemeStyle(AppThemeStyle style) {
+    _themeStyle = style;
+    _saveSettings();
+    notifyListeners();
+  }
+
+  void syncOtherPaneToActive() {
+    final target = inactivePane;
+    target.backHistory.add(target.currentPath);
+    target.forwardHistory.clear();
+    target.currentPath = activePane.currentPath;
+    target.selectedPaths.clear();
+    _saveSettings();
+    loadPane(target);
+  }
+
+  void swapPanes() {
+    final tmpPath = leftPane.currentPath;
+    leftPane.currentPath = rightPane.currentPath;
+    rightPane.currentPath = tmpPath;
+    leftPane.selectedPaths.clear();
+    rightPane.selectedPaths.clear();
+    _saveSettings();
+    reloadBothPanes();
+  }
+
+  bool isBookmarked(String path) {
+    final norm = FileUtils.normalizePath(path);
+    return _bookmarks.any((b) => FileUtils.normalizePath(b.path) == norm);
+  }
+
+  Future<void> toggleBookmarkCurrent() async {
+    final norm = FileUtils.normalizePath(activePane.currentPath);
+    if (isBookmarked(norm)) {
+      _bookmarks.removeWhere((b) => FileUtils.normalizePath(b.path) == norm);
+    } else {
+      final label = FileUtils.getFileName(norm);
+      _bookmarks.add(
+        BookmarkEntry(
+          name: label.isEmpty || label == '/' ? 'Root' : label,
+          path: norm,
+        ),
+      );
+    }
+    await _saveSettings();
+    notifyListeners();
+  }
+
+  Future<void> removeBookmark(String path) async {
+    final norm = FileUtils.normalizePath(path);
+    _bookmarks.removeWhere((b) => FileUtils.normalizePath(b.path) == norm);
+    await _saveSettings();
+    notifyListeners();
+  }
+
+  Future<void> refreshDiskSpace() async {
+    _diskSpace = await PrivilegedFsService.getDiskSpace(activePane.currentPath);
+    notifyListeners();
   }
 
   Future<void> refreshShizukuStatus() async {
@@ -104,34 +273,47 @@ class FileManagerProvider extends ChangeNotifier {
     _shizukuStatus = await PrivilegedFsService.connectShizuku();
     notifyListeners();
     if (_shizukuStatus.connected) {
-      await loadDirectory();
+      await reloadBothPanes();
     }
     return _shizukuStatus;
   }
 
-  Future<bool> requestSafForCurrentOrPath([String? path]) async {
-    final target = FileUtils.normalizePath(path ?? _currentPath);
+  Future<bool> requestSafForCurrentOrPath([
+    String? path,
+    PaneState? pane,
+  ]) async {
+    final targetPane = pane ?? activePane;
+    final target = FileUtils.normalizePath(path ?? targetPane.currentPath);
     final granted = await PrivilegedFsService.requestSafTree(target);
     if (granted) {
-      await loadDirectory();
+      await loadPane(targetPane);
     }
     return granted;
   }
 
-  Future<void> loadDirectory() async {
-    _isLoading = true;
-    _error = null;
-    _needsPrivilegedAccess = false;
+  Future<void> loadDirectory() => loadPane(activePane);
+
+  Future<void> reloadBothPanes() async {
+    await refreshDiskSpace();
+    await Future.wait([
+      loadPane(leftPane),
+      if (_isDualPane) loadPane(rightPane),
+    ]);
+  }
+
+  Future<void> loadPane(PaneState pane) async {
+    pane.isLoading = true;
+    pane.error = null;
+    pane.needsPrivilegedAccess = false;
     _dirItemCounts.clear();
     notifyListeners();
 
     _shizukuStatus = await PrivilegedFsService.getShizukuStatus();
 
-    // Try fast local dart:io first (unless Shizuku is preferred on restricted paths)
-    if (!FileUtils.isRestrictedAndroidPath(_currentPath) ||
+    if (!FileUtils.isRestrictedAndroidPath(pane.currentPath) ||
         !_shizukuStatus.connected) {
       try {
-        final dir = Directory(_currentPath);
+        final dir = Directory(pane.currentPath);
         if (dir.existsSync()) {
           final entries = <FileEntry>[];
           await for (final entity in dir.list(followLinks: false)) {
@@ -159,11 +341,11 @@ class FileManagerProvider extends ChangeNotifier {
             );
           }
 
-          _items = _sortItems(entries);
-          _currentSource = AccessSource.local;
-          _isLoading = false;
-          _needsPrivilegedAccess = false;
-          _error = null;
+          pane.items = _sortItems(entries);
+          pane.currentSource = AccessSource.local;
+          pane.isLoading = false;
+          pane.needsPrivilegedAccess = false;
+          pane.error = null;
           notifyListeners();
           return;
         }
@@ -174,34 +356,33 @@ class FileManagerProvider extends ChangeNotifier {
       }
     }
 
-    // Try Shizuku / SAF privileged access
     final priv = await PrivilegedFsService.listDir(
-      _currentPath,
+      pane.currentPath,
       showHidden: _showHiddenFiles,
     );
 
     if (priv.ok) {
-      _items = _sortItems(priv.items);
-      _currentSource = priv.source;
-      _isLoading = false;
-      _needsPrivilegedAccess = false;
-      _error = null;
+      pane.items = _sortItems(priv.items);
+      pane.currentSource = priv.source;
+      pane.isLoading = false;
+      pane.needsPrivilegedAccess = false;
+      pane.error = null;
       notifyListeners();
       return;
     }
 
-    // Check if directory simply doesn't exist locally and isn't restricted
-    final dirExistsLocally = Directory(_currentPath).existsSync();
-    final isRestricted = FileUtils.isRestrictedAndroidPath(_currentPath);
+    final dirExistsLocally = Directory(pane.currentPath).existsSync();
+    final isRestricted = FileUtils.isRestrictedAndroidPath(pane.currentPath);
 
     if (isRestricted || dirExistsLocally) {
-      _needsPrivilegedAccess = true;
-      _error = priv.error ?? 'Restricted folder requires Shizuku or SAF access';
+      pane.needsPrivilegedAccess = true;
+      pane.error =
+          priv.error ?? 'Restricted folder requires Shizuku or SAF access';
     } else {
-      _error = 'Directory does not exist: $_currentPath';
+      pane.error = 'Directory does not exist: ${pane.currentPath}';
     }
-    _items = [];
-    _isLoading = false;
+    pane.items = [];
+    pane.isLoading = false;
     notifyListeners();
   }
 
@@ -259,19 +440,28 @@ class FileManagerProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> navigateTo(String path) async {
+  Future<void> navigateTo(String path, {PaneState? pane}) async {
+    final targetPane = pane ?? activePane;
+    _activePaneId = targetPane.id;
     final normalized = FileUtils.normalizePath(path);
-    if (normalized == _currentPath) return;
-    _navigationHistory.add(_currentPath);
-    _currentPath = normalized;
-    _selectedPaths.clear();
-    await loadDirectory();
+    if (normalized == targetPane.currentPath) {
+      notifyListeners();
+      return;
+    }
+    targetPane.backHistory.add(targetPane.currentPath);
+    targetPane.forwardHistory.clear();
+    targetPane.currentPath = normalized;
+    targetPane.selectedPaths.clear();
+    _saveSettings();
+    await loadPane(targetPane);
+    await refreshDiskSpace();
   }
 
-  Future<bool> navigateToCustomPath(String rawPath) async {
+  Future<bool> navigateToCustomPath(String rawPath, {PaneState? pane}) async {
+    final targetPane = pane ?? activePane;
     final normalized = FileUtils.normalizePath(rawPath);
     if (normalized.isEmpty) {
-      _error = 'Path cannot be empty';
+      targetPane.error = 'Path cannot be empty';
       notifyListeners();
       return false;
     }
@@ -283,81 +473,130 @@ class FileManagerProvider extends ChangeNotifier {
         : false;
 
     if (!localExists && !privIsDir && !isRestricted) {
-      _error = 'Folder not found: $normalized';
+      targetPane.error = 'Folder not found: $normalized';
       notifyListeners();
       return false;
     }
 
-    await navigateTo(normalized);
+    await navigateTo(normalized, pane: targetPane);
     return true;
   }
 
-  Future<bool> goBack() async {
-    if (_selectedPaths.isNotEmpty) {
-      clearSelection();
+  Future<bool> goBackHistory({PaneState? pane}) async {
+    final targetPane = pane ?? activePane;
+    if (targetPane.selectedPaths.isNotEmpty) {
+      clearSelection(pane: targetPane);
       return false;
     }
-    if (!canGoBack) return true;
-
-    if (_navigationHistory.isNotEmpty) {
-      _currentPath = _navigationHistory.removeLast();
-    } else {
-      _currentPath = Directory(_currentPath).parent.path;
+    if (targetPane.backHistory.isEmpty) {
+      if (targetPane.currentPath != _homePath &&
+          targetPane.currentPath != '/') {
+        await goUpPane(pane: targetPane);
+        return false;
+      }
+      return true;
     }
-    _selectedPaths.clear();
-    await loadDirectory();
+    targetPane.forwardHistory.add(targetPane.currentPath);
+    targetPane.currentPath = targetPane.backHistory.removeLast();
+    targetPane.selectedPaths.clear();
+    _saveSettings();
+    await loadPane(targetPane);
     return false;
   }
 
-  Future<void> goHome() async {
-    _navigationHistory.clear();
-    _currentPath = _homePath;
-    _selectedPaths.clear();
-    await loadDirectory();
+  Future<void> goForwardHistory({PaneState? pane}) async {
+    final targetPane = pane ?? activePane;
+    if (targetPane.forwardHistory.isEmpty) return;
+    targetPane.backHistory.add(targetPane.currentPath);
+    targetPane.currentPath = targetPane.forwardHistory.removeLast();
+    targetPane.selectedPaths.clear();
+    _saveSettings();
+    await loadPane(targetPane);
+  }
+
+  Future<void> goUpPane({PaneState? pane}) async {
+    final targetPane = pane ?? activePane;
+    if (!targetPane.canGoUp) return;
+    await navigateTo(targetPane.parentPath, pane: targetPane);
+  }
+
+  Future<bool> goBack() => goBackHistory(pane: activePane);
+
+  Future<void> goHome({PaneState? pane}) async {
+    final targetPane = pane ?? activePane;
+    targetPane.backHistory.add(targetPane.currentPath);
+    targetPane.forwardHistory.clear();
+    targetPane.currentPath = _homePath;
+    targetPane.selectedPaths.clear();
+    _saveSettings();
+    await loadPane(targetPane);
+    await refreshDiskSpace();
   }
 
   Future<void> navigateToSegment(int segmentIndex) async {
     final segments = pathSegments;
     if (segmentIndex < 0 || segmentIndex >= segments.length) return;
     final path = '/${segments.sublist(0, segmentIndex + 1).join('/')}';
-    await navigateTo(path);
+    await navigateTo(path, pane: activePane);
   }
 
   // --- Selection ---
 
-  void toggleSelect(String path) {
-    if (_selectedPaths.contains(path)) {
-      _selectedPaths.remove(path);
+  void toggleSelect(String path, {PaneState? pane}) {
+    final targetPane = pane ?? activePane;
+    _activePaneId = targetPane.id;
+    if (targetPane.selectedPaths.contains(path)) {
+      targetPane.selectedPaths.remove(path);
     } else {
-      _selectedPaths.add(path);
+      targetPane.selectedPaths.add(path);
     }
     notifyListeners();
   }
 
-  void selectAll() {
-    _selectedPaths.clear();
-    for (final item in _items) {
-      _selectedPaths.add(item.path);
+  void selectAll({PaneState? pane}) {
+    final targetPane = pane ?? activePane;
+    targetPane.selectedPaths.clear();
+    for (final item in targetPane.items) {
+      targetPane.selectedPaths.add(item.path);
     }
     notifyListeners();
   }
 
-  void clearSelection() {
-    _selectedPaths.clear();
+  void invertSelection({PaneState? pane}) {
+    final targetPane = pane ?? activePane;
+    final all = targetPane.items.map((e) => e.path).toSet();
+    final next = all.difference(targetPane.selectedPaths);
+    targetPane.selectedPaths
+      ..clear()
+      ..addAll(next);
     notifyListeners();
   }
 
-  // --- Clipboard & Path Transfer ---
+  void clearSelection({PaneState? pane}) {
+    final targetPane = pane ?? activePane;
+    targetPane.selectedPaths.clear();
+    notifyListeners();
+  }
+
+  // --- Clipboard, Dual-Pane & Path Transfer ---
 
   Future<List<FileEntry>> _entriesFromPaths(List<String> paths) async {
     final result = <FileEntry>[];
     for (final raw in paths) {
       final p = FileUtils.normalizePath(raw);
       FileEntry? existing;
-      for (final item in _items) {
+      for (final item in activePane.items) {
         if (item.path == p) {
           existing = item;
           break;
+        }
+      }
+      if (existing == null) {
+        for (final item in inactivePane.items) {
+          if (item.path == p) {
+            existing = item;
+            break;
+          }
         }
       }
       if (existing != null) {
@@ -390,7 +629,7 @@ class FileManagerProvider extends ChangeNotifier {
             isDirectory: false,
             size: 0,
             modified: DateTime.now(),
-            source: _currentSource,
+            source: activePane.currentSource,
           ),
         );
       }
@@ -401,15 +640,27 @@ class FileManagerProvider extends ChangeNotifier {
   Future<void> copyItems(List<String> paths) async {
     _clipboardItems = await _entriesFromPaths(paths);
     _clipboardOperation = ClipboardOperation.copy;
-    _selectedPaths.clear();
+    activePane.selectedPaths.clear();
     notifyListeners();
   }
 
   Future<void> moveItems(List<String> paths) async {
     _clipboardItems = await _entriesFromPaths(paths);
     _clipboardOperation = ClipboardOperation.move;
-    _selectedPaths.clear();
+    activePane.selectedPaths.clear();
     notifyListeners();
+  }
+
+  Future<TransferResult> transferToOtherPane({
+    required List<String> sourcePaths,
+    required ClipboardOperation operation,
+  }) async {
+    return copyOrMoveToPath(
+      sourcePaths: sourcePaths,
+      destinationPath: inactivePane.currentPath,
+      operation: operation,
+      createDestination: false,
+    );
   }
 
   Future<void> pasteItems() async {
@@ -417,16 +668,16 @@ class FileManagerProvider extends ChangeNotifier {
 
     final result = await _transferEntities(
       entities: _clipboardItems,
-      destinationDirPath: _currentPath,
+      destinationDirPath: activePane.currentPath,
       operation: _clipboardOperation,
       createDestination: false,
     );
 
     if (!result.hasError) {
       _clipboardItems = [];
-      await loadDirectory();
+      await reloadBothPanes();
     } else {
-      _error = result.errorMessage;
+      activePane.error = result.errorMessage;
       notifyListeners();
     }
   }
@@ -468,8 +719,8 @@ class FileManagerProvider extends ChangeNotifier {
     );
 
     if (!result.hasError) {
-      _selectedPaths.clear();
-      await loadDirectory();
+      activePane.selectedPaths.clear();
+      await reloadBothPanes();
     }
     return result;
   }
@@ -520,8 +771,8 @@ class FileManagerProvider extends ChangeNotifier {
       );
     }
 
-    _isLoading = true;
-    _error = null;
+    activePane.isLoading = true;
+    activePane.error = null;
     notifyListeners();
 
     int successCount = 0;
@@ -532,7 +783,7 @@ class FileManagerProvider extends ChangeNotifier {
       final destType = FileSystemEntity.typeSync(destDirNorm);
 
       if (destType == FileSystemEntityType.file) {
-        _isLoading = false;
+        activePane.isLoading = false;
         notifyListeners();
         return TransferResult(
           errorMessage: 'Destination is a file, not a folder: $destDirNorm',
@@ -544,7 +795,7 @@ class FileManagerProvider extends ChangeNotifier {
         if (privExists) {
           final privIsDir = await PrivilegedFsService.isDirectory(destDirNorm);
           if (!privIsDir) {
-            _isLoading = false;
+            activePane.isLoading = false;
             notifyListeners();
             return TransferResult(
               errorMessage: 'Destination is a file, not a folder: $destDirNorm',
@@ -562,15 +813,14 @@ class FileManagerProvider extends ChangeNotifier {
             created = await PrivilegedFsService.mkdirs(destDirNorm);
           }
           if (!created) {
-            _isLoading = false;
+            activePane.isLoading = false;
             notifyListeners();
             return TransferResult(
-              errorMessage:
-                  'Could not create destination folder (check Shizuku/SAF permission): $destDirNorm',
+              errorMessage: 'Could not create destination folder: $destDirNorm',
             );
           }
         } else {
-          _isLoading = false;
+          activePane.isLoading = false;
           notifyListeners();
           return TransferResult(
             errorMessage: 'Destination folder does not exist: $destDirNorm',
@@ -586,7 +836,7 @@ class FileManagerProvider extends ChangeNotifier {
         if (item.isDirectory &&
             (destDirNorm == sourceNorm ||
                 destDirNorm.startsWith('$sourceNorm/'))) {
-          _isLoading = false;
+          activePane.isLoading = false;
           notifyListeners();
           return TransferResult(
             successCount: successCount,
@@ -653,7 +903,7 @@ class FileManagerProvider extends ChangeNotifier {
               ? await PrivilegedFsService.copyPath(sourceNorm, resolvedDest)
               : await PrivilegedFsService.movePath(sourceNorm, resolvedDest);
           if (!ok) {
-            _isLoading = false;
+            activePane.isLoading = false;
             notifyListeners();
             return TransferResult(
               successCount: successCount,
@@ -667,14 +917,14 @@ class FileManagerProvider extends ChangeNotifier {
         successCount++;
       }
 
-      _isLoading = false;
+      activePane.isLoading = false;
       notifyListeners();
       return TransferResult(
         successCount: successCount,
         skippedCount: skippedCount,
       );
     } catch (e) {
-      _isLoading = false;
+      activePane.isLoading = false;
       notifyListeners();
       return TransferResult(
         successCount: successCount,
@@ -704,14 +954,14 @@ class FileManagerProvider extends ChangeNotifier {
   }
 
   Future<void> deleteItems(List<String> paths) async {
-    _isLoading = true;
+    activePane.isLoading = true;
     notifyListeners();
 
     try {
       for (final path in paths) {
         bool deleted = false;
         if (!FileUtils.isRestrictedAndroidPath(path) &&
-            _currentSource == AccessSource.local) {
+            activePane.currentSource == AccessSource.local) {
           try {
             final type = FileSystemEntity.typeSync(path);
             if (type == FileSystemEntityType.directory) {
@@ -735,29 +985,33 @@ class FileManagerProvider extends ChangeNotifier {
           }
         }
       }
-      _selectedPaths.clear();
-      await loadDirectory();
+      activePane.selectedPaths.clear();
+      await reloadBothPanes();
     } catch (e) {
-      _error = 'Delete failed: $e';
-      _isLoading = false;
+      activePane.error = 'Delete failed: $e';
+      activePane.isLoading = false;
       notifyListeners();
     }
   }
 
-  Future<bool> renameItem(String oldPath, String newName) async {
+  Future<bool> renameItem(
+    String oldPath,
+    String newName, {
+    bool reload = true,
+  }) async {
     try {
       final parentDir = FileUtils.normalizePath(Directory(oldPath).parent.path);
       final newPath = FileUtils.joinPath(parentDir, newName);
 
       if (await _existsAny(newPath)) {
-        _error = 'An item with that name already exists';
+        activePane.error = 'An item with that name already exists';
         notifyListeners();
         return false;
       }
 
       bool renamed = false;
       if (!FileUtils.isRestrictedAndroidPath(oldPath) &&
-          _currentSource == AccessSource.local) {
+          activePane.currentSource == AccessSource.local) {
         try {
           final type = FileSystemEntity.typeSync(oldPath);
           if (type == FileSystemEntityType.directory) {
@@ -776,33 +1030,48 @@ class FileManagerProvider extends ChangeNotifier {
       }
 
       if (!renamed) {
-        _error = 'Rename failed (check Shizuku or SAF permission)';
+        activePane.error = 'Rename failed (check Shizuku or SAF permission)';
         notifyListeners();
         return false;
       }
 
-      _selectedPaths.clear();
-      await loadDirectory();
+      if (reload) {
+        activePane.selectedPaths.clear();
+        await reloadBothPanes();
+      }
       return true;
     } catch (e) {
-      _error = 'Rename failed: $e';
+      activePane.error = 'Rename failed: $e';
       notifyListeners();
       return false;
     }
   }
 
+  Future<int> batchRename(List<MapEntry<String, String>> oldToNewNames) async {
+    int count = 0;
+    for (final pair in oldToNewNames) {
+      final currentName = FileUtils.getFileName(pair.key);
+      if (pair.value.isEmpty || pair.value == currentName) continue;
+      final ok = await renameItem(pair.key, pair.value, reload: false);
+      if (ok) count++;
+    }
+    activePane.selectedPaths.clear();
+    await reloadBothPanes();
+    return count;
+  }
+
   Future<bool> createNewFolder(String name) async {
     try {
-      final path = FileUtils.joinPath(_currentPath, name);
+      final path = FileUtils.joinPath(activePane.currentPath, name);
       if (await _existsAny(path)) {
-        _error = 'Folder already exists';
+        activePane.error = 'Folder already exists';
         notifyListeners();
         return false;
       }
 
       bool created = false;
       if (!FileUtils.isRestrictedAndroidPath(path) &&
-          _currentSource == AccessSource.local) {
+          activePane.currentSource == AccessSource.local) {
         try {
           await Directory(path).create();
           created = true;
@@ -816,18 +1085,151 @@ class FileManagerProvider extends ChangeNotifier {
       }
 
       if (!created) {
-        _error = 'Could not create folder (check permissions)';
+        activePane.error = 'Could not create folder (check permissions)';
         notifyListeners();
         return false;
       }
 
-      await loadDirectory();
+      await reloadBothPanes();
       return true;
     } catch (e) {
-      _error = 'Could not create folder: $e';
+      activePane.error = 'Could not create folder: $e';
       notifyListeners();
       return false;
     }
+  }
+
+  Future<FileEntry?> createNewFile(String name, {String content = ''}) async {
+    try {
+      final targetPath = FileUtils.joinPath(activePane.currentPath, name);
+      if (await _existsAny(targetPath)) {
+        activePane.error = 'File already exists';
+        notifyListeners();
+        return null;
+      }
+
+      bool created = false;
+      if (!FileUtils.isRestrictedAndroidPath(targetPath) &&
+          activePane.currentSource == AccessSource.local) {
+        try {
+          await File(targetPath).writeAsString(content);
+          created = true;
+        } on FileSystemException {
+          created = false;
+        }
+      }
+
+      if (!created) {
+        created = await writeTextContent(targetPath, content);
+      }
+
+      if (!created) {
+        activePane.error = 'Could not create file (check permissions)';
+        notifyListeners();
+        return null;
+      }
+
+      await reloadBothPanes();
+      return FileEntry(
+        path: targetPath,
+        name: name,
+        isDirectory: false,
+        size: content.length,
+        modified: DateTime.now(),
+        source: activePane.currentSource,
+      );
+    } catch (e) {
+      activePane.error = 'Could not create file: $e';
+      notifyListeners();
+      return null;
+    }
+  }
+
+  Future<String?> readTextContent(FileEntry entry) async {
+    try {
+      if (entry.source == AccessSource.local &&
+          !FileUtils.isRestrictedAndroidPath(entry.path)) {
+        final f = File(entry.path);
+        if (await f.length() > 2 * 1024 * 1024) {
+          throw Exception('File is too large (> 2 MB) to edit in text mode');
+        }
+        return await f.readAsString();
+      }
+      final tmp = await PrivilegedFsService.prepareTempCopy(entry.path);
+      if (tmp == null) return null;
+      final f = File(tmp);
+      if (await f.length() > 2 * 1024 * 1024) {
+        await f.delete();
+        throw Exception('File is too large (> 2 MB) to edit in text mode');
+      }
+      final content = await f.readAsString();
+      await f.delete();
+      return content;
+    } catch (e) {
+      rethrow;
+    }
+  }
+
+  Future<bool> writeTextContent(String targetPath, String content) async {
+    if (!FileUtils.isRestrictedAndroidPath(targetPath)) {
+      try {
+        await File(targetPath).writeAsString(content);
+        await reloadBothPanes();
+        return true;
+      } on FileSystemException {
+        // Fall through to privileged copy
+      }
+    }
+
+    try {
+      final tmpDir = await getTemporaryDirectory();
+      final tmpFile = File(
+        FileUtils.joinPath(
+          tmpDir.path,
+          'edit_${DateTime.now().millisecondsSinceEpoch}.tmp',
+        ),
+      );
+      await tmpFile.writeAsString(content);
+      final ok = await PrivilegedFsService.copyPath(tmpFile.path, targetPath);
+      if (tmpFile.existsSync()) await tmpFile.delete();
+      if (ok) await reloadBothPanes();
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<OperationResult> zipItems(
+    List<String> srcPaths,
+    String destZipPath,
+  ) async {
+    activePane.isLoading = true;
+    notifyListeners();
+    final res = await PrivilegedFsService.zipPaths(srcPaths, destZipPath);
+    activePane.isLoading = false;
+    if (res.ok) {
+      activePane.selectedPaths.clear();
+      await reloadBothPanes();
+    } else {
+      notifyListeners();
+    }
+    return res;
+  }
+
+  Future<OperationResult> unzipArchive(
+    String zipPath,
+    String destDirPath,
+  ) async {
+    activePane.isLoading = true;
+    notifyListeners();
+    final res = await PrivilegedFsService.unzipFile(zipPath, destDirPath);
+    activePane.isLoading = false;
+    if (res.ok) {
+      await reloadBothPanes();
+    } else {
+      notifyListeners();
+    }
+    return res;
   }
 
   Future<String?> getReadablePathForAction(FileEntry entry) async {
@@ -849,25 +1251,29 @@ class FileManagerProvider extends ChangeNotifier {
       _sortField = field;
       _sortOrder = SortOrder.ascending;
     }
-    _items = _sortItems(_items);
+    leftPane.items = _sortItems(leftPane.items);
+    rightPane.items = _sortItems(rightPane.items);
     notifyListeners();
   }
 
   void setSortOrder(SortOrder order) {
     _sortOrder = order;
-    _items = _sortItems(_items);
+    leftPane.items = _sortItems(leftPane.items);
+    rightPane.items = _sortItems(rightPane.items);
     notifyListeners();
   }
 
   void setFoldersFirst(bool value) {
     _foldersFirst = value;
-    _items = _sortItems(_items);
+    leftPane.items = _sortItems(leftPane.items);
+    rightPane.items = _sortItems(rightPane.items);
     notifyListeners();
   }
 
   void toggleHiddenFiles() {
     _showHiddenFiles = !_showHiddenFiles;
-    loadDirectory();
+    _saveSettings();
+    reloadBothPanes();
   }
 
   // --- Helpers ---
@@ -891,7 +1297,7 @@ class FileManagerProvider extends ChangeNotifier {
   }
 
   void clearError() {
-    _error = null;
+    activePane.error = null;
     notifyListeners();
   }
 
@@ -903,10 +1309,10 @@ class FileManagerProvider extends ChangeNotifier {
   }) async {
     if (query.isEmpty) return [];
 
-    if (_currentSource != AccessSource.local ||
-        FileUtils.isRestrictedAndroidPath(_currentPath)) {
+    if (activePane.currentSource != AccessSource.local ||
+        FileUtils.isRestrictedAndroidPath(activePane.currentPath)) {
       return await PrivilegedFsService.searchFiles(
-        _currentPath,
+        activePane.currentPath,
         query,
         recursive: recursive,
         limit: 300,
@@ -915,7 +1321,7 @@ class FileManagerProvider extends ChangeNotifier {
 
     final results = <FileEntry>[];
     try {
-      final dir = Directory(_currentPath);
+      final dir = Directory(activePane.currentPath);
       await for (final entity in dir.list(
         recursive: recursive,
         followLinks: false,

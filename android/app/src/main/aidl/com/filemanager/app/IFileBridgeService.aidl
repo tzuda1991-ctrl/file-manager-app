@@ -14,4 +14,6 @@ interface IFileBridgeService {
     boolean copyPath(String srcPath, String destPath) = 10;
     boolean movePath(String srcPath, String destPath) = 11;
     String searchFiles(String basePath, String query, boolean recursive, int limit) = 12;
+    String zipPaths(String srcPathsJson, String destZipPath) = 13;
+    String unzipFile(String zipPath, String destDirPath) = 14;
 }

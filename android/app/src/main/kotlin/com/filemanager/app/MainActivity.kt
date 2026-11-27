@@ -6,7 +6,9 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.IBinder
+import android.os.StatFs
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -15,8 +17,17 @@ import io.flutter.plugin.common.MethodChannel
 import org.json.JSONArray
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 class MainActivity : FlutterActivity() {
 
@@ -401,6 +412,48 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            "getDiskSpace" -> {
+                val path = call.argument<String>("path") ?: "/storage/emulated/0"
+                executor.execute {
+                    val info = computeDiskSpace(path)
+                    runOnUiThread { result.success(info) }
+                }
+            }
+
+            "zipPaths" -> {
+                val srcPaths = call.argument<List<String>>("srcPaths") ?: emptyList()
+                val destZipPath = call.argument<String>("destZipPath") ?: ""
+                executor.execute {
+                    val res = zipPathsAll(srcPaths, destZipPath)
+                    runOnUiThread { result.success(res) }
+                }
+            }
+
+            "unzipFile" -> {
+                val zipPath = call.argument<String>("zipPath") ?: ""
+                val destDirPath = call.argument<String>("destDirPath") ?: ""
+                executor.execute {
+                    val res = unzipFileAll(zipPath, destDirPath)
+                    runOnUiThread { result.success(res) }
+                }
+            }
+
+            "computeFileHashes" -> {
+                val path = call.argument<String>("path") ?: ""
+                executor.execute {
+                    val res = computeHashesAll(path)
+                    runOnUiThread { result.success(res) }
+                }
+            }
+
+            "getApkInfo" -> {
+                val path = call.argument<String>("path") ?: ""
+                executor.execute {
+                    val res = extractApkInfo(path)
+                    runOnUiThread { result.success(res) }
+                }
+            }
+
             else -> result.notImplemented()
         }
     }
@@ -642,8 +695,322 @@ class MainActivity : FlutterActivity() {
         val fileName = SafHelper.normalizePath(srcPath).substringAfterLast('/')
         val previewDir = File(cacheDir, "preview_files")
         if (!previewDir.exists()) previewDir.mkdirs()
+        // Clean up old temp files (> 1 hour)
+        val cutoff = System.currentTimeMillis() - 3600_000L
+        previewDir.listFiles()?.forEach { f ->
+            if (f.lastModified() < cutoff) f.deleteRecursively()
+        }
         val destFile = File(previewDir, "${System.currentTimeMillis()}_$fileName")
         val ok = copyPrivileged(srcPath, destFile.absolutePath)
         return if (ok && destFile.exists()) destFile.absolutePath else null
+    }
+
+    private fun isRestrictedPath(path: String): Boolean {
+        val lower = SafHelper.normalizePath(path).lowercase()
+        return lower.contains("/android/data") || lower.contains("/android/obb")
+    }
+
+    private fun computeDiskSpace(rawPath: String): Map<String, Long> {
+        return try {
+            var dir = File(SafHelper.normalizePath(rawPath))
+            while (!dir.exists() && dir.parentFile != null) {
+                dir = dir.parentFile!!
+            }
+            val stat = StatFs(if (dir.exists()) dir.absolutePath else "/storage/emulated/0")
+            val total = stat.totalBytes
+            val free = stat.availableBytes
+            val used = (total - free).coerceAtLeast(0L)
+            mapOf("totalBytes" to total, "freeBytes" to free, "usedBytes" to used)
+        } catch (_: Throwable) {
+            mapOf("totalBytes" to 0L, "freeBytes" to 0L, "usedBytes" to 0L)
+        }
+    }
+
+    private fun zipPathsAll(srcPaths: List<String>, rawDestZipPath: String): Map<String, Any?> {
+        if (srcPaths.isEmpty() || rawDestZipPath.isBlank()) {
+            return mapOf("ok" to false, "error" to "Invalid source or destination zip path")
+        }
+        val destZipPath = SafHelper.normalizePath(rawDestZipPath)
+        val needsPriv = isRestrictedPath(destZipPath) ||
+            srcPaths.any { isRestrictedPath(it) || !File(it).canRead() }
+
+        if (needsPriv) {
+            getActiveBridge()?.let { svc ->
+                try {
+                    val res = svc.zipPaths(JSONArray(srcPaths).toString(), destZipPath)
+                    return if (res == "OK") {
+                        mapOf("ok" to true)
+                    } else {
+                        mapOf("ok" to false, "error" to res)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        // Local direct zip if all readable & dest writable
+        if (!needsPriv) {
+            try {
+                val destFile = File(destZipPath)
+                destFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+                ZipOutputStream(BufferedOutputStream(FileOutputStream(destFile))).use { zos ->
+                    for (rawSrc in srcPaths) {
+                        val f = File(SafHelper.normalizePath(rawSrc))
+                        if (!f.exists()) {
+                            return mapOf("ok" to false, "error" to "Source not found: ${f.path}")
+                        }
+                        addLocalFileToZip(zos, f, f.name)
+                    }
+                }
+                return mapOf("ok" to true)
+            } catch (e: Throwable) {
+                return mapOf("ok" to false, "error" to (e.message ?: e.toString()))
+            }
+        }
+
+        // SAF staging fallback
+        val stageDir = File(cacheDir, "zip_stage_${System.currentTimeMillis()}")
+        return try {
+            stageDir.mkdirs()
+            val stagedZip = File(stageDir, "archive.zip")
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(stagedZip))).use { zos ->
+                for (rawSrc in srcPaths) {
+                    val norm = SafHelper.normalizePath(rawSrc)
+                    val name = norm.substringAfterLast('/')
+                    val localOrStaged = if (File(norm).exists() && File(norm).canRead()) {
+                        File(norm)
+                    } else {
+                        val copyTarget = File(stageDir, name)
+                        if (!copyPrivileged(norm, copyTarget.absolutePath)) {
+                            return mapOf("ok" to false, "error" to "Cannot read source: $norm")
+                        }
+                        copyTarget
+                    }
+                    addLocalFileToZip(zos, localOrStaged, name)
+                }
+            }
+            val copied = copyPrivileged(stagedZip.absolutePath, destZipPath)
+            if (copied) {
+                mapOf("ok" to true)
+            } else {
+                mapOf("ok" to false, "error" to "Could not write ZIP to $destZipPath")
+            }
+        } catch (e: Throwable) {
+            mapOf("ok" to false, "error" to (e.message ?: e.toString()))
+        } finally {
+            stageDir.deleteRecursively()
+        }
+    }
+
+    private fun addLocalFileToZip(zos: ZipOutputStream, file: File, entryName: String) {
+        if (file.isDirectory) {
+            val dirEntryName = if (entryName.endsWith("/")) entryName else "$entryName/"
+            val children = file.listFiles()
+            if (children == null || children.isEmpty()) {
+                zos.putNextEntry(ZipEntry(dirEntryName))
+                zos.closeEntry()
+            } else {
+                for (child in children) {
+                    addLocalFileToZip(zos, child, "$dirEntryName${child.name}")
+                }
+            }
+        } else {
+            zos.putNextEntry(ZipEntry(entryName))
+            BufferedInputStream(FileInputStream(file)).use { bis ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val read = bis.read(buffer)
+                    if (read <= 0) break
+                    zos.write(buffer, 0, read)
+                }
+            }
+            zos.closeEntry()
+        }
+    }
+
+    private fun unzipFileAll(rawZipPath: String, rawDestDirPath: String): Map<String, Any?> {
+        val zipPath = SafHelper.normalizePath(rawZipPath)
+        val destDirPath = SafHelper.normalizePath(rawDestDirPath)
+        val needsPriv = isRestrictedPath(zipPath) ||
+            isRestrictedPath(destDirPath) ||
+            !File(zipPath).canRead()
+
+        if (needsPriv) {
+            getActiveBridge()?.let { svc ->
+                try {
+                    val res = svc.unzipFile(zipPath, destDirPath)
+                    return if (res == "OK") {
+                        mapOf("ok" to true)
+                    } else {
+                        mapOf("ok" to false, "error" to res)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        if (!needsPriv) {
+            return extractLocalZip(File(zipPath), File(destDirPath))
+        }
+
+        val stageDir = File(cacheDir, "unzip_stage_${System.currentTimeMillis()}")
+        return try {
+            stageDir.mkdirs()
+            val readableZip = if (File(zipPath).canRead()) {
+                File(zipPath)
+            } else {
+                val tmpZip = File(stageDir, "input.zip")
+                if (!copyPrivileged(zipPath, tmpZip.absolutePath)) {
+                    return mapOf("ok" to false, "error" to "Cannot read ZIP: $zipPath")
+                }
+                tmpZip
+            }
+            val extractDir = File(stageDir, "out")
+            extractDir.mkdirs()
+            val extractRes = extractLocalZip(readableZip, extractDir)
+            if (extractRes["ok"] != true) return extractRes
+
+            if (!mkdirsPrivileged(destDirPath)) {
+                return mapOf("ok" to false, "error" to "Cannot create destination: $destDirPath")
+            }
+            extractDir.listFiles()?.forEach { child ->
+                if (!copyPrivileged(child.absolutePath, "$destDirPath/${child.name}")) {
+                    return mapOf("ok" to false, "error" to "Failed copying extracted ${child.name}")
+                }
+            }
+            mapOf("ok" to true)
+        } catch (e: Throwable) {
+            mapOf("ok" to false, "error" to (e.message ?: e.toString()))
+        } finally {
+            stageDir.deleteRecursively()
+        }
+    }
+
+    private fun extractLocalZip(zipFile: File, destDir: File): Map<String, Any?> {
+        return try {
+            if (!destDir.exists()) destDir.mkdirs()
+            val canonicalDest = destDir.canonicalPath
+            ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val outFile = File(destDir, entry.name)
+                    val outCanonical = outFile.canonicalPath
+                    if (outCanonical != canonicalDest &&
+                        !outCanonical.startsWith("$canonicalDest${File.separator}")
+                    ) {
+                        return mapOf("ok" to false, "error" to "Blocked unsafe zip path: ${entry.name}")
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+                        BufferedOutputStream(FileOutputStream(outFile)).use { bos ->
+                            while (true) {
+                                val read = zis.read(buffer)
+                                if (read <= 0) break
+                                bos.write(buffer, 0, read)
+                            }
+                            bos.flush()
+                        }
+                    }
+                    zis.closeEntry()
+                }
+            }
+            mapOf("ok" to true)
+        } catch (e: Throwable) {
+            mapOf("ok" to false, "error" to (e.message ?: e.toString()))
+        }
+    }
+
+    private fun computeHashesAll(rawPath: String): Map<String, Any?> {
+        val path = SafHelper.normalizePath(rawPath)
+        var tempFile: File? = null
+        return try {
+            val targetFile = if (!isRestrictedPath(path) && File(path).canRead()) {
+                File(path)
+            } else {
+                val tmpPath = prepareTempCopyPrivileged(path)
+                    ?: return mapOf("ok" to false, "error" to "Cannot read file")
+                File(tmpPath).also { tempFile = it }
+            }
+            val md5 = MessageDigest.getInstance("MD5")
+            val sha1 = MessageDigest.getInstance("SHA-1")
+            val sha256 = MessageDigest.getInstance("SHA-256")
+            val crc = CRC32()
+            BufferedInputStream(FileInputStream(targetFile)).use { bis ->
+                val buf = ByteArray(65536)
+                while (true) {
+                    val read = bis.read(buf)
+                    if (read <= 0) break
+                    md5.update(buf, 0, read)
+                    sha1.update(buf, 0, read)
+                    sha256.update(buf, 0, read)
+                    crc.update(buf, 0, read)
+                }
+            }
+            fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+            mapOf(
+                "ok" to true,
+                "md5" to md5.digest().toHex(),
+                "sha1" to sha1.digest().toHex(),
+                "sha256" to sha256.digest().toHex(),
+                "crc32" to crc.value.toString(16).padStart(8, '0')
+            )
+        } catch (e: Throwable) {
+            mapOf("ok" to false, "error" to (e.message ?: e.toString()))
+        } finally {
+            tempFile?.delete()
+        }
+    }
+
+    private fun extractApkInfo(rawPath: String): Map<String, Any?> {
+        val path = SafHelper.normalizePath(rawPath)
+        var tempFile: File? = null
+        return try {
+            val localPath = if (!isRestrictedPath(path) && File(path).canRead()) {
+                path
+            } else {
+                val tmpPath = prepareTempCopyPrivileged(path)
+                    ?: return mapOf("ok" to false, "error" to "Cannot read APK file")
+                tempFile = File(tmpPath)
+                tmpPath
+            }
+            val pm = packageManager
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    localPath,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(localPath, 0)
+            } ?: return mapOf("ok" to false, "error" to "Invalid or corrupt APK file")
+
+            val appInfo = pkgInfo.applicationInfo?.apply {
+                sourceDir = localPath
+                publicSourceDir = localPath
+            }
+            val appName = appInfo?.loadLabel(pm)?.toString() ?: ""
+            val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pkgInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                pkgInfo.versionCode.toLong()
+            }
+            mapOf(
+                "ok" to true,
+                "appName" to appName,
+                "packageName" to pkgInfo.packageName,
+                "versionName" to (pkgInfo.versionName ?: ""),
+                "versionCode" to vCode,
+                "minSdk" to (appInfo?.minSdkVersion ?: 0),
+                "targetSdk" to (appInfo?.targetSdkVersion ?: 0)
+            )
+        } catch (e: Throwable) {
+            mapOf("ok" to false, "error" to (e.message ?: e.toString()))
+        } finally {
+            tempFile?.delete()
+        }
     }
 }

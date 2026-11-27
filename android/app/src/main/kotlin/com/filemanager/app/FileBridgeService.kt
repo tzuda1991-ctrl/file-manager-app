@@ -5,10 +5,15 @@ import android.system.Os
 import android.system.OsConstants
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.ArrayDeque
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 class FileBridgeService : IFileBridgeService.Stub() {
 
@@ -391,6 +396,102 @@ class FileBridgeService : IFileBridgeService.Stub() {
             result.toString()
         } catch (_: Throwable) {
             result.toString()
+        }
+    }
+
+    override fun zipPaths(srcPathsJson: String, destZipPath: String): String {
+        return try {
+            val arr = JSONArray(srcPathsJson)
+            val destFile = File(destZipPath)
+            destFile.parentFile?.let { parent ->
+                if (!parent.exists()) createDirsPreservingGroup(parent)
+            }
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(destFile))).use { zos ->
+                for (i in 0 until arr.length()) {
+                    val srcFile = File(arr.getString(i))
+                    if (!srcFile.exists()) {
+                        return "Source not found: ${srcFile.absolutePath}"
+                    }
+                    addFileToZip(zos, srcFile, srcFile.name)
+                }
+            }
+            applyAppStoragePermissions(destFile, isDir = false)
+            "OK"
+        } catch (e: Throwable) {
+            e.message ?: e.toString()
+        }
+    }
+
+    private fun addFileToZip(zos: ZipOutputStream, file: File, entryName: String) {
+        if (file.isDirectory) {
+            val dirEntryName = if (entryName.endsWith("/")) entryName else "$entryName/"
+            val children = file.listFiles()
+            if (children == null || children.isEmpty()) {
+                zos.putNextEntry(ZipEntry(dirEntryName))
+                zos.closeEntry()
+            } else {
+                for (child in children) {
+                    addFileToZip(zos, child, "$dirEntryName${child.name}")
+                }
+            }
+        } else {
+            zos.putNextEntry(ZipEntry(entryName))
+            BufferedInputStream(FileInputStream(file)).use { bis ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val read = bis.read(buffer)
+                    if (read <= 0) break
+                    zos.write(buffer, 0, read)
+                }
+            }
+            zos.closeEntry()
+        }
+    }
+
+    override fun unzipFile(zipPath: String, destDirPath: String): String {
+        return try {
+            val zipFile = File(zipPath)
+            if (!zipFile.exists() || !zipFile.isFile) {
+                return "ZIP file not found: $zipPath"
+            }
+            val destDir = File(destDirPath)
+            if (!createDirsPreservingGroup(destDir)) {
+                return "Could not create destination folder: $destDirPath"
+            }
+            val canonicalDest = destDir.canonicalPath
+            ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val outFile = File(destDir, entry.name)
+                    val outCanonical = outFile.canonicalPath
+                    if (outCanonical != canonicalDest &&
+                        !outCanonical.startsWith("$canonicalDest${File.separator}")
+                    ) {
+                        return "Blocked unsafe zip path: ${entry.name}"
+                    }
+                    if (entry.isDirectory) {
+                        createDirsPreservingGroup(outFile)
+                    } else {
+                        outFile.parentFile?.let { parent ->
+                            if (!parent.exists()) createDirsPreservingGroup(parent)
+                        }
+                        BufferedOutputStream(FileOutputStream(outFile)).use { bos ->
+                            while (true) {
+                                val read = zis.read(buffer)
+                                if (read <= 0) break
+                                bos.write(buffer, 0, read)
+                            }
+                            bos.flush()
+                        }
+                        applyAppStoragePermissions(outFile, isDir = false)
+                    }
+                    zis.closeEntry()
+                }
+            }
+            "OK"
+        } catch (e: Throwable) {
+            e.message ?: e.toString()
         }
     }
 }

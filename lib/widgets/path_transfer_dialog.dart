@@ -202,16 +202,28 @@ class _PathTransferDialogState extends State<PathTransferDialog> {
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
-                  children: quickPaths.map((entry) {
-                    return ActionChip(
-                      label: Text(entry.key),
-                      onPressed: _isTransferring
-                          ? null
-                          : () {
-                              _destController.text = entry.value;
-                            },
-                    );
-                  }).toList(),
+                  children: [
+                    if (provider.isDualPane)
+                      ActionChip(
+                        label: const Text('Other Pane'),
+                        onPressed: _isTransferring
+                            ? null
+                            : () {
+                                _destController.text =
+                                    provider.inactivePane.currentPath;
+                              },
+                      ),
+                    ...quickPaths.map((entry) {
+                      return ActionChip(
+                        label: Text(entry.key),
+                        onPressed: _isTransferring
+                            ? null
+                            : () {
+                                _destController.text = entry.value;
+                              },
+                      );
+                    }),
+                  ],
                 ),
                 const SizedBox(height: 8),
                 SwitchListTile(

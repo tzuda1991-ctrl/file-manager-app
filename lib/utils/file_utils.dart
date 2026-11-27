@@ -132,6 +132,64 @@ class FileUtils {
     }
   }
 
+  static String formatDiskSize(int bytes) {
+    if (bytes <= 0) return '0G';
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)}M';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)}G';
+  }
+
+  static String formatCompactDate(DateTime date) {
+    if (date.year <= 1970) return '--';
+    return DateFormat('yy-MM-dd HH:mm').format(date);
+  }
+
+  static bool isZipFile(String extension) {
+    return extension.toLowerCase() == 'zip';
+  }
+
+  static bool isApkFile(String extension) {
+    return extension.toLowerCase() == 'apk';
+  }
+
+  static bool isEditableTextFile(String extension) {
+    const exts = {
+      'txt',
+      'log',
+      'md',
+      'json',
+      'xml',
+      'yaml',
+      'yml',
+      'ini',
+      'cfg',
+      'conf',
+      'properties',
+      'lua',
+      'sh',
+      'bat',
+      'py',
+      'dart',
+      'js',
+      'ts',
+      'html',
+      'css',
+      'csv',
+      'sql',
+      'java',
+      'kt',
+      'c',
+      'cpp',
+      'h',
+      'gradle',
+      'pro',
+      'env',
+      'toml',
+    };
+    return exts.contains(extension.toLowerCase());
+  }
+
   static String formatFileSize(int bytes) {
     if (bytes < 0) return '0 B';
     if (bytes < 1024) return '$bytes B';

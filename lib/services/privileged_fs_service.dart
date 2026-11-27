@@ -31,6 +31,74 @@ class ShizukuStatus {
   }
 }
 
+class DiskSpaceInfo {
+  final int totalBytes;
+  final int freeBytes;
+  final int usedBytes;
+
+  const DiskSpaceInfo({
+    this.totalBytes = 0,
+    this.freeBytes = 0,
+    this.usedBytes = 0,
+  });
+
+  factory DiskSpaceInfo.fromMap(Map<dynamic, dynamic>? map) {
+    if (map == null) return const DiskSpaceInfo();
+    return DiskSpaceInfo(
+      totalBytes: (map['totalBytes'] as num?)?.toInt() ?? 0,
+      freeBytes: (map['freeBytes'] as num?)?.toInt() ?? 0,
+      usedBytes: (map['usedBytes'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class FileHashResult {
+  final bool ok;
+  final String? md5;
+  final String? sha1;
+  final String? sha256;
+  final String? crc32;
+  final String? error;
+
+  const FileHashResult({
+    required this.ok,
+    this.md5,
+    this.sha1,
+    this.sha256,
+    this.crc32,
+    this.error,
+  });
+}
+
+class ApkInfoResult {
+  final bool ok;
+  final String? appName;
+  final String? packageName;
+  final String? versionName;
+  final int? versionCode;
+  final int? minSdk;
+  final int? targetSdk;
+  final String? error;
+
+  const ApkInfoResult({
+    required this.ok,
+    this.appName,
+    this.packageName,
+    this.versionName,
+    this.versionCode,
+    this.minSdk,
+    this.targetSdk,
+    this.error,
+  });
+}
+
+class OperationResult {
+  final bool ok;
+  final String? error;
+
+  const OperationResult({required this.ok, this.error});
+}
+
 class PrivilegedListResult {
   final bool ok;
   final AccessSource source;
@@ -296,6 +364,117 @@ class PrivilegedFsService {
       });
     } catch (_) {
       return null;
+    }
+  }
+
+  static Future<DiskSpaceInfo> getDiskSpace(String path) async {
+    if (!_isAndroid) return const DiskSpaceInfo();
+    try {
+      final res = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'getDiskSpace',
+        {'path': path},
+      );
+      return DiskSpaceInfo.fromMap(res);
+    } catch (_) {
+      return const DiskSpaceInfo();
+    }
+  }
+
+  static Future<OperationResult> zipPaths(
+    List<String> srcPaths,
+    String destZipPath,
+  ) async {
+    if (!_isAndroid) {
+      return const OperationResult(ok: false, error: 'Unsupported platform');
+    }
+    try {
+      final res = await _channel.invokeMapMethod<dynamic, dynamic>('zipPaths', {
+        'srcPaths': srcPaths,
+        'destZipPath': destZipPath,
+      });
+      return OperationResult(
+        ok: res?['ok'] as bool? ?? false,
+        error: res?['error'] as String?,
+      );
+    } catch (e) {
+      return OperationResult(ok: false, error: e.toString());
+    }
+  }
+
+  static Future<OperationResult> unzipFile(
+    String zipPath,
+    String destDirPath,
+  ) async {
+    if (!_isAndroid) {
+      return const OperationResult(ok: false, error: 'Unsupported platform');
+    }
+    try {
+      final res = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'unzipFile',
+        {'zipPath': zipPath, 'destDirPath': destDirPath},
+      );
+      return OperationResult(
+        ok: res?['ok'] as bool? ?? false,
+        error: res?['error'] as String?,
+      );
+    } catch (e) {
+      return OperationResult(ok: false, error: e.toString());
+    }
+  }
+
+  static Future<FileHashResult> computeFileHashes(String path) async {
+    if (!_isAndroid) {
+      return const FileHashResult(ok: false, error: 'Unsupported platform');
+    }
+    try {
+      final res = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'computeFileHashes',
+        {'path': path},
+      );
+      if (res == null || res['ok'] != true) {
+        return FileHashResult(
+          ok: false,
+          error: res?['error'] as String? ?? 'Failed to calculate hashes',
+        );
+      }
+      return FileHashResult(
+        ok: true,
+        md5: res['md5'] as String?,
+        sha1: res['sha1'] as String?,
+        sha256: res['sha256'] as String?,
+        crc32: res['crc32'] as String?,
+      );
+    } catch (e) {
+      return FileHashResult(ok: false, error: e.toString());
+    }
+  }
+
+  static Future<ApkInfoResult> getApkInfo(String path) async {
+    if (!_isAndroid) {
+      return const ApkInfoResult(ok: false, error: 'Unsupported platform');
+    }
+    try {
+      final res = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'getApkInfo',
+        {'path': path},
+      );
+      if (res == null || res['ok'] != true) {
+        return ApkInfoResult(
+          ok: false,
+          error: res?['error'] as String? ?? 'Could not parse APK',
+        );
+      }
+      return ApkInfoResult(
+        ok: true,
+        appName: res['appName'] as String?,
+        packageName: res['packageName'] as String?,
+        versionName: res['versionName'] as String?,
+        versionCode: (res['versionCode'] as num?)?.toInt(),
+        minSdk: (res['minSdk'] as num?)?.toInt(),
+        targetSdk: (res['targetSdk'] as num?)?.toInt(),
+      );
+    } catch (e) {
+      return ApkInfoResult(ok: false, error: e.toString());
     }
   }
 }
