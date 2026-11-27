@@ -1,6 +1,8 @@
 package com.filemanager.app
 
 import android.os.Process
+import android.system.Os
+import android.system.OsConstants
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -20,6 +22,106 @@ class FileBridgeService : IFileBridgeService.Stub() {
 
     override fun fetchUid(): Int {
         return Process.myUid()
+    }
+
+    private fun isAndroidAppSubpath(path: String): Boolean {
+        val lower = path.lowercase()
+        return lower.contains("/android/data/") || lower.contains("/android/obb/")
+    }
+
+    private fun formatMode(mode: Int): String {
+        val typeChar = when {
+            OsConstants.S_ISDIR(mode) -> 'd'
+            OsConstants.S_ISLNK(mode) -> 'l'
+            else -> '-'
+        }
+        val chars = charArrayOf(
+            if ((mode and OsConstants.S_IRUSR) != 0) 'r' else '-',
+            if ((mode and OsConstants.S_IWUSR) != 0) 'w' else '-',
+            if ((mode and OsConstants.S_ISUID) != 0) {
+                if ((mode and OsConstants.S_IXUSR) != 0) 's' else 'S'
+            } else {
+                if ((mode and OsConstants.S_IXUSR) != 0) 'x' else '-'
+            },
+            if ((mode and OsConstants.S_IRGRP) != 0) 'r' else '-',
+            if ((mode and OsConstants.S_IWGRP) != 0) 'w' else '-',
+            if ((mode and OsConstants.S_ISGID) != 0) {
+                if ((mode and OsConstants.S_IXGRP) != 0) 's' else 'S'
+            } else {
+                if ((mode and OsConstants.S_IXGRP) != 0) 'x' else '-'
+            },
+            if ((mode and OsConstants.S_IROTH) != 0) 'r' else '-',
+            if ((mode and OsConstants.S_IWOTH) != 0) 'w' else '-',
+            if ((mode and OsConstants.S_ISVTX) != 0) {
+                if ((mode and OsConstants.S_IXOTH) != 0) 't' else 'T'
+            } else {
+                if ((mode and OsConstants.S_IXOTH) != 0) 'x' else '-'
+            }
+        )
+        return typeChar + String(chars)
+    }
+
+    private fun describePermissions(path: String): String {
+        return try {
+            val st = Os.lstat(path)
+            val modeStr = formatMode(st.st_mode)
+            val octal = Integer.toOctalString(st.st_mode and 0x0fff).padStart(4, '0')
+            "$modeStr ($octal) • uid=${st.st_uid}, gid=${st.st_gid}"
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun applyAppStoragePermissions(file: File, isDir: Boolean) {
+        if (!isAndroidAppSubpath(file.absolutePath)) return
+        try {
+            val parent = file.parentFile
+            if (parent != null) {
+                val parentStat = Os.lstat(parent.absolutePath)
+                if (parentStat.st_gid == 1078 || parentStat.st_gid == 1079) {
+                    try {
+                        Os.chown(file.absolutePath, -1, parentStat.st_gid)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            val mode = if (isDir) {
+                OsConstants.S_ISGID or OsConstants.S_IRWXU or OsConstants.S_IRWXG
+            } else {
+                OsConstants.S_IRUSR or OsConstants.S_IWUSR or
+                    OsConstants.S_IRGRP or OsConstants.S_IWGRP
+            }
+            Os.chmod(file.absolutePath, mode)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun createDirsPreservingGroup(dir: File): Boolean {
+        if (dir.exists()) return dir.isDirectory
+        val parent = dir.parentFile
+        if (parent != null && !parent.exists()) {
+            if (!createDirsPreservingGroup(parent)) return false
+        }
+        val created = dir.mkdir()
+        if (created || dir.isDirectory) {
+            if (created) applyAppStoragePermissions(dir, isDir = true)
+            return true
+        }
+        return false
+    }
+
+    private fun listCandidateFiles(path: String): Array<File>? {
+        File(path).listFiles()?.let { return it }
+        if (path.startsWith("/storage/emulated/0")) {
+            val suffix = path.removePrefix("/storage/emulated/0")
+            val alt = File("/mnt/user/0/emulated/0$suffix").listFiles()
+            if (alt != null) {
+                return alt.map { f ->
+                    File("/storage/emulated/0$suffix/${f.name}")
+                }.toTypedArray()
+            }
+        }
+        return null
     }
 
     override fun listDirPage(
@@ -42,10 +144,18 @@ class FileBridgeService : IFileBridgeService.Stub() {
                 return result.toString()
             }
 
-            val rawList = dir.listFiles()
+            val rawList = listCandidateFiles(path)
             if (rawList == null) {
+                val permInfo = describePermissions(path)
+                val msg = if (permInfo.isNotEmpty()) {
+                    "Permission denied by Android OS for UID ${Process.myUid()}.\n" +
+                        "Folder info: $permInfo\n" +
+                        "Android/Linux blocks non-root shells when an app-created subfolder lacks ext_data_rw group access."
+                } else {
+                    "Permission denied or cannot read: $path"
+                }
                 result.put("ok", false)
-                result.put("error", "Permission denied or cannot read: $path")
+                result.put("error", msg)
                 return result.toString()
             }
 
@@ -104,12 +214,17 @@ class FileBridgeService : IFileBridgeService.Stub() {
             obj.put("isDirectory", isDir)
             obj.put("size", if (isDir) 0L else file.length())
             obj.put("modified", file.lastModified())
-            val perms = StringBuilder()
-            perms.append(if (isDir) "d" else "-")
-            perms.append(if (file.canRead()) "r" else "-")
-            perms.append(if (file.canWrite()) "w" else "-")
-            perms.append(if (file.canExecute()) "x" else "-")
-            obj.put("permissions", perms.toString())
+            val detailed = describePermissions(path)
+            if (detailed.isNotEmpty()) {
+                obj.put("permissions", detailed)
+            } else {
+                val perms = StringBuilder()
+                perms.append(if (isDir) "d" else "-")
+                perms.append(if (file.canRead()) "r" else "-")
+                perms.append(if (file.canWrite()) "w" else "-")
+                perms.append(if (file.canExecute()) "x" else "-")
+                obj.put("permissions", perms.toString())
+            }
             obj.toString()
         } catch (e: Throwable) {
             obj.put("exists", false)
@@ -136,8 +251,7 @@ class FileBridgeService : IFileBridgeService.Stub() {
 
     override fun mkdirs(path: String): Boolean {
         return try {
-            val dir = File(path)
-            if (dir.exists()) dir.isDirectory else dir.mkdirs()
+            createDirsPreservingGroup(File(path))
         } catch (_: Throwable) {
             false
         }
@@ -183,7 +297,7 @@ class FileBridgeService : IFileBridgeService.Stub() {
                 ) {
                     return false
                 }
-                if (!dst.exists() && !dst.mkdirs()) return false
+                if (!createDirsPreservingGroup(dst)) return false
                 val children = src.listFiles() ?: return false
                 for (child in children) {
                     val ok = copyPath(
@@ -195,7 +309,7 @@ class FileBridgeService : IFileBridgeService.Stub() {
                 true
             } else {
                 dst.parentFile?.let { parent ->
-                    if (!parent.exists()) parent.mkdirs()
+                    if (!parent.exists()) createDirsPreservingGroup(parent)
                 }
                 FileInputStream(src).use { input ->
                     FileOutputStream(dst).use { output ->
@@ -208,6 +322,7 @@ class FileBridgeService : IFileBridgeService.Stub() {
                         output.flush()
                     }
                 }
+                applyAppStoragePermissions(dst, isDir = false)
                 true
             }
         } catch (_: Throwable) {
@@ -221,9 +336,10 @@ class FileBridgeService : IFileBridgeService.Stub() {
             val dst = File(destPath)
             if (!src.exists()) return false
             dst.parentFile?.let { parent ->
-                if (!parent.exists()) parent.mkdirs()
+                if (!parent.exists()) createDirsPreservingGroup(parent)
             }
             if (src.renameTo(dst)) {
+                applyAppStoragePermissions(dst, isDir = dst.isDirectory)
                 return true
             }
             if (copyPath(srcPath, destPath)) {

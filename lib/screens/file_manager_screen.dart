@@ -198,6 +198,7 @@ class _FileManagerScreenState extends State<FileManagerScreen>
     final shizukuConnected = provider.shizukuStatus.connected;
 
     return AppBar(
+      titleSpacing: 4,
       leading: provider.canGoBack
           ? IconButton(
               icon: const Icon(Icons.arrow_back),
@@ -210,24 +211,26 @@ class _FileManagerScreenState extends State<FileManagerScreen>
       title: Text(
         pathName.isEmpty || pathName == '/' ? 'File Manager' : pathName,
         style: const TextStyle(fontWeight: FontWeight.w600),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
       ),
       actions: [
         IconButton(
-          icon: Icon(
-            shizukuConnected
-                ? Icons.admin_panel_settings
-                : Icons.admin_panel_settings_outlined,
-            color: shizukuConnected ? Colors.green : null,
-          ),
+          visualDensity: VisualDensity.compact,
+          icon: shizukuConnected
+              ? const Icon(Icons.shield, color: Colors.green)
+              : const Icon(Icons.shield_outlined),
           tooltip: shizukuConnected ? 'Shizuku Connected' : 'Shizuku Settings',
           onPressed: () => _showShizukuDialog(provider, theme),
         ),
         IconButton(
+          visualDensity: VisualDensity.compact,
           icon: const Icon(Icons.send_to_mobile_outlined),
           tooltip: 'Copy / Move by Path',
           onPressed: () => PathTransferDialog.show(context),
         ),
         IconButton(
+          visualDensity: VisualDensity.compact,
           icon: const Icon(Icons.search),
           tooltip: 'Search',
           onPressed: () {
@@ -243,6 +246,7 @@ class _FileManagerScreenState extends State<FileManagerScreen>
           },
         ),
         IconButton(
+          visualDensity: VisualDensity.compact,
           icon: const Icon(Icons.sort),
           tooltip: 'Sort',
           onPressed: () => SortDialog.show(context),
@@ -285,7 +289,7 @@ class _FileManagerScreenState extends State<FileManagerScreen>
             const PopupMenuItem(
               value: 'shizuku',
               child: ListTile(
-                leading: Icon(Icons.admin_panel_settings_outlined),
+                leading: Icon(Icons.shield_outlined),
                 title: Text('Shizuku / Deep Access'),
                 dense: true,
                 contentPadding: EdgeInsets.zero,
@@ -446,6 +450,122 @@ class _FileManagerScreenState extends State<FileManagerScreen>
     final isAndroidDataOrObbRoot =
         normPath.endsWith('/Android/data') || normPath.endsWith('/Android/obb');
 
+    if (shizuku.connected) {
+      return SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Card(
+              color: theme.colorScheme.errorContainer.withOpacity(0.55),
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.gpp_bad_outlined,
+                          color: theme.colorScheme.error,
+                          size: 28,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            'Blocked by Android OS',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.green.withOpacity(0.15),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.verified_user,
+                            size: 15,
+                            color: Colors.green,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Shizuku Connected (UID ${shizuku.uid})',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: Colors.green,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    if (provider.error != null)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surface,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: SelectableText(
+                          provider.error!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontFamily: 'monospace',
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'On non-root phones, if a folder is owned by the target app without the ext_data_rw group (setgid), even Shizuku / ADB shell cannot open it.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (provider.canGoBack)
+                          FilledButton.icon(
+                            onPressed: () => provider.goBack(),
+                            icon: const Icon(Icons.arrow_back),
+                            label: const Text('Go Back'),
+                          ),
+                        OutlinedButton.icon(
+                          onPressed: () => provider.loadDirectory(),
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Retry'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () =>
+                              provider.requestSafForCurrentOrPath(),
+                          icon: const Icon(Icons.folder_open),
+                          label: const Text('Try Folder Picker (SAF)'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return SingleChildScrollView(
       padding: const EdgeInsets.all(20),
       child: Column(
@@ -498,10 +618,7 @@ class _FileManagerScreenState extends State<FileManagerScreen>
                 children: [
                   Row(
                     children: [
-                      Icon(
-                        Icons.admin_panel_settings,
-                        color: theme.colorScheme.primary,
-                      ),
+                      Icon(Icons.shield, color: theme.colorScheme.primary),
                       const SizedBox(width: 8),
                       Text(
                         'Option 1: Shizuku (Best — Full Access)',
@@ -671,14 +788,12 @@ class _FileManagerScreenState extends State<FileManagerScreen>
           builder: (ctx, setDialogState) {
             final status = context.watch<FileManagerProvider>().shizukuStatus;
             return AlertDialog(
-              icon: Icon(
-                status.connected
-                    ? Icons.verified_user
-                    : Icons.admin_panel_settings_outlined,
-                color: status.connected
-                    ? Colors.green
-                    : theme.colorScheme.primary,
-              ),
+              icon: status.connected
+                  ? const Icon(Icons.shield, color: Colors.green)
+                  : Icon(
+                      Icons.shield_outlined,
+                      color: theme.colorScheme.primary,
+                    ),
               title: const Text('Shizuku Deep Access'),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
