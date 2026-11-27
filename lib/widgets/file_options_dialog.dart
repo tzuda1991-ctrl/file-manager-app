@@ -6,7 +6,10 @@ import 'package:share_plus/share_plus.dart';
 import '../models/file_entry.dart';
 import '../models/pane_state.dart';
 import '../providers/file_manager_provider.dart';
+import '../screens/hex_viewer_screen.dart';
+import '../screens/image_viewer_screen.dart';
 import '../screens/text_editor_screen.dart';
+import '../screens/zip_viewer_screen.dart';
 import '../utils/file_utils.dart';
 import '../widgets/file_properties_dialog.dart';
 import '../widgets/path_transfer_dialog.dart';
@@ -152,7 +155,7 @@ class FileOptionsDialog extends StatelessWidget {
                         leading: const Icon(Icons.edit_note),
                         title: Text(
                           FileUtils.isEditableTextFile(ext)
-                              ? 'Edit Text / Config'
+                              ? 'Edit in Code / Text Editor'
                               : 'Open as Text',
                         ),
                         onTap: () {
@@ -164,6 +167,42 @@ class FileOptionsDialog extends StatelessWidget {
                               builder: (_) => ChangeNotifierProvider.value(
                                 value: provider,
                                 child: TextEditorScreen(entry: entity),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    if (!entity.isDirectory && FileUtils.isImageFile(ext))
+                      ListTile(
+                        leading: const Icon(Icons.image_outlined),
+                        title: const Text('View Image'),
+                        onTap: () {
+                          Navigator.pop(context);
+                          if (!parentContext.mounted) return;
+                          Navigator.push(
+                            parentContext,
+                            MaterialPageRoute(
+                              builder: (_) => ChangeNotifierProvider.value(
+                                value: provider,
+                                child: ImageViewerScreen(images: [entity]),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    if (!entity.isDirectory)
+                      ListTile(
+                        leading: const Icon(Icons.data_object),
+                        title: const Text('Hex Viewer'),
+                        onTap: () {
+                          Navigator.pop(context);
+                          if (!parentContext.mounted) return;
+                          Navigator.push(
+                            parentContext,
+                            MaterialPageRoute(
+                              builder: (_) => ChangeNotifierProvider.value(
+                                value: provider,
+                                child: HexViewerScreen(entry: entity),
                               ),
                             ),
                           );
@@ -274,7 +313,24 @@ class FileOptionsDialog extends StatelessWidget {
                         }
                       },
                     ),
-                    if (!entity.isDirectory && FileUtils.isZipFile(ext))
+                    if (!entity.isDirectory && FileUtils.isZipFile(ext)) ...[
+                      ListTile(
+                        leading: const Icon(Icons.folder_open),
+                        title: const Text('Browse ZIP Contents'),
+                        onTap: () {
+                          Navigator.pop(context);
+                          if (!parentContext.mounted) return;
+                          Navigator.push(
+                            parentContext,
+                            MaterialPageRoute(
+                              builder: (_) => ChangeNotifierProvider.value(
+                                value: provider,
+                                child: ZipViewerScreen(entry: entity),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
                       ListTile(
                         leading: const Icon(Icons.unarchive_outlined),
                         title: const Text('Extract ZIP...'),
@@ -285,6 +341,7 @@ class FileOptionsDialog extends StatelessWidget {
                           }
                         },
                       ),
+                    ],
                     ListTile(
                       leading: const Icon(Icons.folder_zip_outlined),
                       title: const Text('Compress to ZIP...'),

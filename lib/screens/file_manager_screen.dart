@@ -9,6 +9,7 @@ import '../services/privileged_fs_service.dart';
 import '../utils/file_utils.dart';
 import '../utils/permission_helper.dart';
 import '../widgets/batch_rename_dialog.dart';
+import '../widgets/file_options_dialog.dart';
 import '../widgets/file_pane_view.dart';
 import '../widgets/file_properties_dialog.dart';
 import '../widgets/go_to_path_dialog.dart';
@@ -628,6 +629,23 @@ class _FileManagerScreenState extends State<FileManagerScreen>
             ),
             ListTile(
               leading: Icon(
+                provider.compareHighlight
+                    ? Icons.difference
+                    : Icons.difference_outlined,
+                color: provider.compareHighlight ? Colors.amber : null,
+              ),
+              title: Text(
+                provider.compareHighlight
+                    ? 'Disable Compare Panes'
+                    : 'Compare Panes (Highlight Diffs)',
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                provider.toggleCompareHighlight();
+              },
+            ),
+            ListTile(
+              leading: Icon(
                 provider.isBookmarked(provider.activePane.currentPath)
                     ? Icons.bookmark
                     : Icons.bookmark_add_outlined,
@@ -892,6 +910,23 @@ class _FileManagerScreenState extends State<FileManagerScreen>
                     context,
                     provider.selectedPaths.toList(),
                   );
+                },
+              ),
+            if (provider.selectedCount == 1)
+              ListTile(
+                leading: const Icon(Icons.apps),
+                title: const Text('All File Actions (Edit / Hex / Share...)'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  final p = provider.selectedPaths.first;
+                  final match = provider.items.where((e) => e.path == p);
+                  if (match.isNotEmpty) {
+                    FileOptionsDialog.show(
+                      context,
+                      match.first,
+                      pane: provider.activePane,
+                    );
+                  }
                 },
               ),
             if (provider.selectedCount == 1)

@@ -22,10 +22,13 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.security.MessageDigest
+import java.util.ArrayDeque
 import java.util.concurrent.Executors
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
@@ -450,6 +453,42 @@ class MainActivity : FlutterActivity() {
                 val path = call.argument<String>("path") ?: ""
                 executor.execute {
                     val res = extractApkInfo(path)
+                    runOnUiThread { result.success(res) }
+                }
+            }
+
+            "listZipEntries" -> {
+                val zipPath = call.argument<String>("zipPath") ?: ""
+                executor.execute {
+                    val res = listZipEntriesAll(zipPath)
+                    runOnUiThread { result.success(res) }
+                }
+            }
+
+            "extractZipEntries" -> {
+                val zipPath = call.argument<String>("zipPath") ?: ""
+                val entryNames = call.argument<List<String>>("entryNames") ?: emptyList()
+                val destDirPath = call.argument<String>("destDirPath") ?: ""
+                executor.execute {
+                    val res = extractZipEntriesAll(zipPath, entryNames, destDirPath)
+                    runOnUiThread { result.success(res) }
+                }
+            }
+
+            "computeFolderStats" -> {
+                val path = call.argument<String>("path") ?: ""
+                executor.execute {
+                    val res = computeFolderStatsAll(path)
+                    runOnUiThread { result.success(res) }
+                }
+            }
+
+            "readHexChunk" -> {
+                val path = call.argument<String>("path") ?: ""
+                val offset = (call.argument<Number>("offset"))?.toLong() ?: 0L
+                val length = call.argument<Int>("length") ?: 4096
+                executor.execute {
+                    val res = readHexChunkAll(path, offset, length)
                     runOnUiThread { result.success(res) }
                 }
             }
@@ -1006,6 +1045,349 @@ class MainActivity : FlutterActivity() {
                 "versionCode" to vCode,
                 "minSdk" to (appInfo?.minSdkVersion ?: 0),
                 "targetSdk" to (appInfo?.targetSdkVersion ?: 0)
+            )
+        } catch (e: Throwable) {
+            mapOf("ok" to false, "error" to (e.message ?: e.toString()))
+        } finally {
+            tempFile?.delete()
+        }
+    }
+
+    private fun listZipEntriesAll(rawZipPath: String): Map<String, Any?> {
+        val zipPath = SafHelper.normalizePath(rawZipPath)
+        val needsPriv = isRestrictedPath(zipPath) || !File(zipPath).canRead()
+
+        if (needsPriv) {
+            getActiveBridge()?.let { svc ->
+                try {
+                    val obj = JSONObject(svc.listZipEntries(zipPath))
+                    if (obj.optBoolean("ok", false)) {
+                        val arr = obj.getJSONArray("entries")
+                        val out = mutableListOf<Map<String, Any>>()
+                        for (i in 0 until arr.length()) {
+                            val item = arr.getJSONObject(i)
+                            out.add(
+                                mapOf(
+                                    "name" to item.getString("name"),
+                                    "isDirectory" to item.getBoolean("isDirectory"),
+                                    "size" to item.getLong("size"),
+                                    "compressedSize" to item.getLong("compressedSize"),
+                                    "time" to item.getLong("time")
+                                )
+                            )
+                        }
+                        return mapOf("ok" to true, "entries" to out)
+                    } else {
+                        return mapOf(
+                            "ok" to false,
+                            "error" to obj.optString("error", "Could not read ZIP")
+                        )
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        var tempFile: File? = null
+        return try {
+            val localFile = if (!needsPriv) {
+                File(zipPath)
+            } else {
+                val tmpPath = prepareTempCopyPrivileged(zipPath)
+                    ?: return mapOf("ok" to false, "error" to "Cannot read ZIP file")
+                File(tmpPath).also { tempFile = it }
+            }
+            val out = mutableListOf<Map<String, Any>>()
+            ZipFile(localFile).use { zf ->
+                val entries = zf.entries()
+                var count = 0
+                while (entries.hasMoreElements() && count < 3000) {
+                    val e = entries.nextElement()
+                    out.add(
+                        mapOf(
+                            "name" to e.name,
+                            "isDirectory" to e.isDirectory,
+                            "size" to e.size,
+                            "compressedSize" to e.compressedSize,
+                            "time" to e.time
+                        )
+                    )
+                    count++
+                }
+            }
+            mapOf("ok" to true, "entries" to out)
+        } catch (e: Throwable) {
+            mapOf("ok" to false, "error" to (e.message ?: e.toString()))
+        } finally {
+            tempFile?.delete()
+        }
+    }
+
+    private fun extractZipEntriesAll(
+        rawZipPath: String,
+        entryNames: List<String>,
+        rawDestDirPath: String
+    ): Map<String, Any?> {
+        if (entryNames.isEmpty()) {
+            return unzipFileAll(rawZipPath, rawDestDirPath)
+        }
+        val zipPath = SafHelper.normalizePath(rawZipPath)
+        val destDirPath = SafHelper.normalizePath(rawDestDirPath)
+        val needsPriv = isRestrictedPath(zipPath) ||
+            isRestrictedPath(destDirPath) ||
+            !File(zipPath).canRead()
+
+        if (needsPriv) {
+            getActiveBridge()?.let { svc ->
+                try {
+                    val res = svc.extractZipEntries(
+                        zipPath,
+                        JSONArray(entryNames).toString(),
+                        destDirPath
+                    )
+                    return if (res == "OK") {
+                        mapOf("ok" to true)
+                    } else {
+                        mapOf("ok" to false, "error" to res)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        val stageDir = File(cacheDir, "zip_part_${System.currentTimeMillis()}")
+        return try {
+            val readableZip = if (!needsPriv) {
+                File(zipPath)
+            } else {
+                stageDir.mkdirs()
+                val tmp = File(stageDir, "input.zip")
+                if (!copyPrivileged(zipPath, tmp.absolutePath)) {
+                    return mapOf("ok" to false, "error" to "Cannot read ZIP file")
+                }
+                tmp
+            }
+
+            val extractRoot = if (!needsPriv) {
+                File(destDirPath)
+            } else {
+                File(stageDir, "out").apply { mkdirs() }
+            }
+            if (!extractRoot.exists()) extractRoot.mkdirs()
+
+            val canonicalDest = extractRoot.canonicalPath
+            ZipFile(readableZip).use { zf ->
+                val entries = zf.entries()
+                val buffer = ByteArray(65536)
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    val match = entryNames.any { t ->
+                        entry.name == t ||
+                            (t.endsWith("/") && entry.name.startsWith(t)) ||
+                            (!t.endsWith("/") && entry.name.startsWith("$t/"))
+                    }
+                    if (!match) continue
+
+                    val outFile = File(extractRoot, entry.name)
+                    val outCanonical = outFile.canonicalPath
+                    if (outCanonical != canonicalDest &&
+                        !outCanonical.startsWith("$canonicalDest${File.separator}")
+                    ) {
+                        return mapOf("ok" to false, "error" to "Blocked unsafe zip path")
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+                        zf.getInputStream(entry).use { input ->
+                            BufferedOutputStream(FileOutputStream(outFile)).use { bos ->
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read <= 0) break
+                                    bos.write(buffer, 0, read)
+                                }
+                                bos.flush()
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (needsPriv) {
+                if (!mkdirsPrivileged(destDirPath)) {
+                    return mapOf("ok" to false, "error" to "Cannot create destination folder")
+                }
+                extractRoot.listFiles()?.forEach { child ->
+                    if (!copyPrivileged(child.absolutePath, "$destDirPath/${child.name}")) {
+                        return mapOf("ok" to false, "error" to "Failed copying ${child.name}")
+                    }
+                }
+            }
+            mapOf("ok" to true)
+        } catch (e: Throwable) {
+            mapOf("ok" to false, "error" to (e.message ?: e.toString()))
+        } finally {
+            stageDir.deleteRecursively()
+        }
+    }
+
+    private fun computeFolderStatsAll(rawPath: String): Map<String, Any?> {
+        val path = SafHelper.normalizePath(rawPath)
+        val local = File(path)
+        if (!isRestrictedPath(path) && local.exists() && local.isDirectory && local.canRead()) {
+            return try {
+                var totalBytes = 0L
+                var fileCount = 0
+                var folderCount = 0
+                val queue = ArrayDeque<File>()
+                queue.add(local)
+                while (queue.isNotEmpty()) {
+                    val dir = queue.removeFirst()
+                    val children = dir.listFiles() ?: continue
+                    for (child in children) {
+                        if (child.isDirectory) {
+                            folderCount++
+                            queue.addLast(child)
+                        } else {
+                            fileCount++
+                            totalBytes += child.length()
+                        }
+                    }
+                }
+                mapOf(
+                    "ok" to true,
+                    "totalBytes" to totalBytes,
+                    "fileCount" to fileCount,
+                    "folderCount" to folderCount
+                )
+            } catch (e: Throwable) {
+                mapOf("ok" to false, "error" to (e.message ?: e.toString()))
+            }
+        }
+
+        getActiveBridge()?.let { svc ->
+            try {
+                val obj = JSONObject(svc.computeFolderStats(path))
+                if (obj.optBoolean("ok", false)) {
+                    return mapOf(
+                        "ok" to true,
+                        "totalBytes" to obj.getLong("totalBytes"),
+                        "fileCount" to obj.getInt("fileCount"),
+                        "folderCount" to obj.getInt("folderCount")
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        // SAF fallback traversal
+        return try {
+            var totalBytes = 0L
+            var fileCount = 0
+            var folderCount = 0
+            val queue = ArrayDeque<String>()
+            queue.add(path)
+            while (queue.isNotEmpty()) {
+                val dirPath = queue.removeFirst()
+                val (children, _) = SafHelper.listDirectory(this, dirPath, showHidden = true)
+                if (children == null) continue
+                for (child in children) {
+                    if (child.isDirectory) {
+                        folderCount++
+                        queue.addLast(child.path)
+                    } else {
+                        fileCount++
+                        totalBytes += child.size
+                    }
+                }
+            }
+            mapOf(
+                "ok" to true,
+                "totalBytes" to totalBytes,
+                "fileCount" to fileCount,
+                "folderCount" to folderCount
+            )
+        } catch (e: Throwable) {
+            mapOf("ok" to false, "error" to (e.message ?: e.toString()))
+        }
+    }
+
+    private fun readHexChunkAll(rawPath: String, offset: Long, length: Int): Map<String, Any?> {
+        val path = SafHelper.normalizePath(rawPath)
+        val local = File(path)
+        if (!isRestrictedPath(path) && local.exists() && local.isFile && local.canRead()) {
+            return try {
+                val totalSize = local.length()
+                val safeOffset = offset.coerceIn(0L, totalSize)
+                val safeLen = length.coerceIn(0, 16384)
+                val buf = ByteArray(safeLen)
+                var bytesRead = 0
+                RandomAccessFile(local, "r").use { raf ->
+                    raf.seek(safeOffset)
+                    while (bytesRead < safeLen) {
+                        val r = raf.read(buf, bytesRead, safeLen - bytesRead)
+                        if (r <= 0) break
+                        bytesRead += r
+                    }
+                }
+                val sb = StringBuilder(bytesRead * 2)
+                for (i in 0 until bytesRead) {
+                    sb.append("%02x".format(buf[i]))
+                }
+                mapOf(
+                    "ok" to true,
+                    "totalSize" to totalSize,
+                    "offset" to safeOffset,
+                    "bytesHex" to sb.toString()
+                )
+            } catch (e: Throwable) {
+                mapOf("ok" to false, "error" to (e.message ?: e.toString()))
+            }
+        }
+
+        getActiveBridge()?.let { svc ->
+            try {
+                val obj = JSONObject(svc.readHexChunk(path, offset, length))
+                if (obj.optBoolean("ok", false)) {
+                    return mapOf(
+                        "ok" to true,
+                        "totalSize" to obj.getLong("totalSize"),
+                        "offset" to obj.getLong("offset"),
+                        "bytesHex" to obj.getString("bytesHex")
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        // SAF fallback
+        var tempFile: File? = null
+        return try {
+            val tmpPath = prepareTempCopyPrivileged(path)
+                ?: return mapOf("ok" to false, "error" to "Cannot read file")
+            val tmp = File(tmpPath).also { tempFile = it }
+            val totalSize = tmp.length()
+            val safeOffset = offset.coerceIn(0L, totalSize)
+            val safeLen = length.coerceIn(0, 16384)
+            val buf = ByteArray(safeLen)
+            var bytesRead = 0
+            RandomAccessFile(tmp, "r").use { raf ->
+                raf.seek(safeOffset)
+                while (bytesRead < safeLen) {
+                    val r = raf.read(buf, bytesRead, safeLen - bytesRead)
+                    if (r <= 0) break
+                    bytesRead += r
+                }
+            }
+            val sb = StringBuilder(bytesRead * 2)
+            for (i in 0 until bytesRead) {
+                sb.append("%02x".format(buf[i]))
+            }
+            mapOf(
+                "ok" to true,
+                "totalSize" to totalSize,
+                "offset" to safeOffset,
+                "bytesHex" to sb.toString()
             )
         } catch (e: Throwable) {
             mapOf("ok" to false, "error" to (e.message ?: e.toString()))

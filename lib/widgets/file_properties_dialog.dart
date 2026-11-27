@@ -35,6 +35,8 @@ class _FilePropertiesDialogState extends State<FilePropertiesDialog> {
   bool _loadingHashes = false;
   ApkInfoResult? _apkInfo;
   bool _loadingApk = false;
+  FolderStatsResult? _folderStats;
+  bool _loadingFolderStats = false;
 
   @override
   void initState() {
@@ -62,6 +64,18 @@ class _FilePropertiesDialogState extends State<FilePropertiesDialog> {
     setState(() {
       _apkInfo = res;
       _loadingApk = false;
+    });
+  }
+
+  Future<void> _loadFolderStats() async {
+    setState(() => _loadingFolderStats = true);
+    final res = await PrivilegedFsService.computeFolderStats(
+      widget.entity.path,
+    );
+    if (!mounted) return;
+    setState(() {
+      _folderStats = res;
+      _loadingFolderStats = false;
     });
   }
 
@@ -129,6 +143,45 @@ class _FilePropertiesDialogState extends State<FilePropertiesDialog> {
                 _row('Permissions', stat.modeString())
               else if (widget.entity.modeString != null)
                 _row('Permissions', widget.entity.modeString!),
+              if (widget.entity.isDirectory) ...[
+                const Divider(height: 20),
+                Row(
+                  children: [
+                    Text(
+                      'Folder Size',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const Spacer(),
+                    if (_folderStats == null && !_loadingFolderStats)
+                      TextButton.icon(
+                        onPressed: _loadFolderStats,
+                        icon: const Icon(Icons.calculate_outlined, size: 18),
+                        label: const Text('Calculate'),
+                      ),
+                  ],
+                ),
+                if (_loadingFolderStats)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 8),
+                    child: LinearProgressIndicator(),
+                  )
+                else if (_folderStats != null && _folderStats!.ok) ...[
+                  _row(
+                    'Total Size',
+                    '${FileUtils.formatFileSize(_folderStats!.totalBytes)} (${_folderStats!.totalBytes} B)',
+                  ),
+                  _row(
+                    'Contents',
+                    '${_folderStats!.folderCount} folders, ${_folderStats!.fileCount} files',
+                  ),
+                ] else if (_folderStats != null)
+                  Text(
+                    _folderStats!.error ?? 'Could not calculate size',
+                    style: TextStyle(color: theme.colorScheme.error),
+                  ),
+              ],
               if (!widget.entity.isDirectory &&
                   FileUtils.isApkFile(widget.entity.extension)) ...[
                 const Divider(height: 20),

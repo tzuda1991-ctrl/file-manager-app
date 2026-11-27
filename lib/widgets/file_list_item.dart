@@ -4,6 +4,9 @@ import 'package:provider/provider.dart';
 import '../models/file_entry.dart';
 import '../models/pane_state.dart';
 import '../providers/file_manager_provider.dart';
+import '../screens/image_viewer_screen.dart';
+import '../screens/text_editor_screen.dart';
+import '../screens/zip_viewer_screen.dart';
 import '../utils/file_utils.dart';
 import '../widgets/file_options_dialog.dart';
 
@@ -19,6 +22,57 @@ class FileListItem extends StatelessWidget {
     this.compact = true,
   });
 
+  void _openDefault(BuildContext context, FileManagerProvider provider) {
+    final ext = entity.extension;
+    if (FileUtils.isEditableTextFile(ext)) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ChangeNotifierProvider.value(
+            value: provider,
+            child: TextEditorScreen(entry: entity),
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (FileUtils.isImageFile(ext)) {
+      final images = pane.items
+          .where((e) => !e.isDirectory && FileUtils.isImageFile(e.extension))
+          .toList();
+      final idx = images.indexWhere((e) => e.path == entity.path);
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ChangeNotifierProvider.value(
+            value: provider,
+            child: ImageViewerScreen(
+              images: images.isEmpty ? [entity] : images,
+              initialIndex: idx < 0 ? 0 : idx,
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (FileUtils.isZipFile(ext)) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ChangeNotifierProvider.value(
+            value: provider,
+            child: ZipViewerScreen(entry: entity),
+          ),
+        ),
+      );
+      return;
+    }
+
+    FileOptionsDialog.show(context, entity, pane: pane);
+  }
+
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<FileManagerProvider>();
@@ -27,15 +81,20 @@ class FileListItem extends StatelessWidget {
     final isSelectionMode = pane.isSelectionMode;
     final ext = entity.extension;
     final isMtClassic = provider.themeStyle == AppThemeStyle.mtClassic;
+    final isCompareDiff = provider.isCompareHighlighted(pane, entity);
 
     final folderColor = isMtClassic
         ? const Color(0xFF2B2B2B)
         : theme.colorScheme.primary;
 
+    final rowBg = isSelected
+        ? theme.colorScheme.primaryContainer.withOpacity(0.55)
+        : isCompareDiff
+        ? Colors.amber.withOpacity(0.16)
+        : Colors.transparent;
+
     return Material(
-      color: isSelected
-          ? theme.colorScheme.primaryContainer.withOpacity(0.55)
-          : Colors.transparent,
+      color: rowBg,
       child: InkWell(
         onTap: () {
           provider.setActivePane(pane.id);
@@ -44,7 +103,7 @@ class FileListItem extends StatelessWidget {
           } else if (entity.isDirectory) {
             provider.navigateTo(entity.path, pane: pane);
           } else {
-            FileOptionsDialog.show(context, entity, pane: pane);
+            _openDefault(context, provider);
           }
         },
         onLongPress: () {
@@ -58,7 +117,6 @@ class FileListItem extends StatelessWidget {
           ),
           child: Row(
             children: [
-              // Folder or File Icon (MT-style compact square/rounded icon)
               Container(
                 width: compact ? 34 : 42,
                 height: compact ? 34 : 42,
@@ -90,6 +148,7 @@ class FileListItem extends StatelessWidget {
                       style: theme.textTheme.bodyMedium?.copyWith(
                         fontSize: compact ? 13 : 14.5,
                         fontWeight: FontWeight.w500,
+                        color: isCompareDiff ? Colors.deepOrange : null,
                         height: 1.2,
                       ),
                       maxLines: 2,

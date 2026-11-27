@@ -41,6 +41,7 @@ class FileManagerProvider extends ChangeNotifier {
   );
   String _activePaneId = 'left';
   bool _isDualPane = true;
+  bool _compareHighlight = false;
   AppThemeStyle _themeStyle = AppThemeStyle.mtClassic;
 
   final Map<String, int> _dirItemCounts = {};
@@ -60,6 +61,7 @@ class FileManagerProvider extends ChangeNotifier {
   PaneState get inactivePane => _activePaneId == 'right' ? leftPane : rightPane;
   String get activePaneId => _activePaneId;
   bool get isDualPane => _isDualPane;
+  bool get compareHighlight => _compareHighlight;
   AppThemeStyle get themeStyle => _themeStyle;
   DiskSpaceInfo get diskSpace => _diskSpace;
   List<BookmarkEntry> get bookmarks => List.unmodifiable(_bookmarks);
@@ -228,6 +230,24 @@ class FileManagerProvider extends ChangeNotifier {
     rightPane.selectedPaths.clear();
     _saveSettings();
     reloadBothPanes();
+  }
+
+  void toggleCompareHighlight() {
+    _compareHighlight = !_compareHighlight;
+    notifyListeners();
+  }
+
+  bool isCompareHighlighted(PaneState pane, FileEntry entry) {
+    if (!_compareHighlight || !_isDualPane) return false;
+    final other = pane.id == 'left' ? rightPane : leftPane;
+    for (final otherEntry in other.items) {
+      if (otherEntry.name == entry.name &&
+          otherEntry.isDirectory == entry.isDirectory) {
+        if (entry.isDirectory) return false;
+        return otherEntry.size != entry.size;
+      }
+    }
+    return true;
   }
 
   bool isBookmarked(String path) {

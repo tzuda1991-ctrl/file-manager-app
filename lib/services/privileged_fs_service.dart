@@ -99,6 +99,62 @@ class OperationResult {
   const OperationResult({required this.ok, this.error});
 }
 
+class ZipEntryInfo {
+  final String name;
+  final bool isDirectory;
+  final int size;
+  final int compressedSize;
+  final DateTime modified;
+
+  const ZipEntryInfo({
+    required this.name,
+    required this.isDirectory,
+    required this.size,
+    required this.compressedSize,
+    required this.modified,
+  });
+}
+
+class ZipListResult {
+  final bool ok;
+  final List<ZipEntryInfo> entries;
+  final String? error;
+
+  const ZipListResult({required this.ok, this.entries = const [], this.error});
+}
+
+class FolderStatsResult {
+  final bool ok;
+  final int totalBytes;
+  final int fileCount;
+  final int folderCount;
+  final String? error;
+
+  const FolderStatsResult({
+    required this.ok,
+    this.totalBytes = 0,
+    this.fileCount = 0,
+    this.folderCount = 0,
+    this.error,
+  });
+}
+
+class HexChunkResult {
+  final bool ok;
+  final int totalSize;
+  final int offset;
+  final String bytesHex;
+  final String? error;
+
+  const HexChunkResult({
+    required this.ok,
+    this.totalSize = 0,
+    this.offset = 0,
+    this.bytesHex = '',
+    this.error,
+  });
+}
+
 class PrivilegedListResult {
   final bool ok;
   final AccessSource source;
@@ -475,6 +531,122 @@ class PrivilegedFsService {
       );
     } catch (e) {
       return ApkInfoResult(ok: false, error: e.toString());
+    }
+  }
+
+  static Future<ZipListResult> listZipEntries(String zipPath) async {
+    if (!_isAndroid) {
+      return const ZipListResult(ok: false, error: 'Unsupported platform');
+    }
+    try {
+      final res = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'listZipEntries',
+        {'zipPath': zipPath},
+      );
+      if (res == null || res['ok'] != true) {
+        return ZipListResult(
+          ok: false,
+          error: res?['error'] as String? ?? 'Could not list ZIP entries',
+        );
+      }
+      final raw = res['entries'] as List<dynamic>? ?? const [];
+      final entries = raw.whereType<Map<dynamic, dynamic>>().map((m) {
+        final t = (m['time'] as num?)?.toInt() ?? 0;
+        return ZipEntryInfo(
+          name: m['name'] as String? ?? '',
+          isDirectory: m['isDirectory'] as bool? ?? false,
+          size: (m['size'] as num?)?.toInt() ?? 0,
+          compressedSize: (m['compressedSize'] as num?)?.toInt() ?? 0,
+          modified: t > 0
+              ? DateTime.fromMillisecondsSinceEpoch(t)
+              : DateTime(1970),
+        );
+      }).toList();
+      return ZipListResult(ok: true, entries: entries);
+    } catch (e) {
+      return ZipListResult(ok: false, error: e.toString());
+    }
+  }
+
+  static Future<OperationResult> extractZipEntries(
+    String zipPath,
+    List<String> entryNames,
+    String destDirPath,
+  ) async {
+    if (!_isAndroid) {
+      return const OperationResult(ok: false, error: 'Unsupported platform');
+    }
+    try {
+      final res = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'extractZipEntries',
+        {
+          'zipPath': zipPath,
+          'entryNames': entryNames,
+          'destDirPath': destDirPath,
+        },
+      );
+      return OperationResult(
+        ok: res?['ok'] as bool? ?? false,
+        error: res?['error'] as String?,
+      );
+    } catch (e) {
+      return OperationResult(ok: false, error: e.toString());
+    }
+  }
+
+  static Future<FolderStatsResult> computeFolderStats(String path) async {
+    if (!_isAndroid) {
+      return const FolderStatsResult(ok: false, error: 'Unsupported platform');
+    }
+    try {
+      final res = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'computeFolderStats',
+        {'path': path},
+      );
+      if (res == null || res['ok'] != true) {
+        return FolderStatsResult(
+          ok: false,
+          error: res?['error'] as String? ?? 'Could not calculate folder size',
+        );
+      }
+      return FolderStatsResult(
+        ok: true,
+        totalBytes: (res['totalBytes'] as num?)?.toInt() ?? 0,
+        fileCount: (res['fileCount'] as num?)?.toInt() ?? 0,
+        folderCount: (res['folderCount'] as num?)?.toInt() ?? 0,
+      );
+    } catch (e) {
+      return FolderStatsResult(ok: false, error: e.toString());
+    }
+  }
+
+  static Future<HexChunkResult> readHexChunk(
+    String path, {
+    int offset = 0,
+    int length = 4096,
+  }) async {
+    if (!_isAndroid) {
+      return const HexChunkResult(ok: false, error: 'Unsupported platform');
+    }
+    try {
+      final res = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'readHexChunk',
+        {'path': path, 'offset': offset, 'length': length},
+      );
+      if (res == null || res['ok'] != true) {
+        return HexChunkResult(
+          ok: false,
+          error: res?['error'] as String? ?? 'Could not read hex chunk',
+        );
+      }
+      return HexChunkResult(
+        ok: true,
+        totalSize: (res['totalSize'] as num?)?.toInt() ?? 0,
+        offset: (res['offset'] as num?)?.toInt() ?? 0,
+        bytesHex: res['bytesHex'] as String? ?? '',
+      );
+    } catch (e) {
+      return HexChunkResult(ok: false, error: e.toString());
     }
   }
 }

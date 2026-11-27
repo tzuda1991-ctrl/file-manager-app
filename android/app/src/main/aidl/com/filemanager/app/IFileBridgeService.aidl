@@ -16,4 +16,8 @@ interface IFileBridgeService {
     String searchFiles(String basePath, String query, boolean recursive, int limit) = 12;
     String zipPaths(String srcPathsJson, String destZipPath) = 13;
     String unzipFile(String zipPath, String destDirPath) = 14;
+    String listZipEntries(String zipPath) = 15;
+    String extractZipEntries(String zipPath, String entryNamesJson, String destDirPath) = 16;
+    String computeFolderStats(String path) = 17;
+    String readHexChunk(String path, long offset, int length) = 18;
 }

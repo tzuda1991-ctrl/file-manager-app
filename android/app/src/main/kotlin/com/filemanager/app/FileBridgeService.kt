@@ -10,8 +10,10 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.util.ArrayDeque
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
@@ -492,6 +494,182 @@ class FileBridgeService : IFileBridgeService.Stub() {
             "OK"
         } catch (e: Throwable) {
             e.message ?: e.toString()
+        }
+    }
+
+    override fun listZipEntries(zipPath: String): String {
+        val result = JSONObject()
+        return try {
+            val file = File(zipPath)
+            if (!file.exists() || !file.isFile) {
+                result.put("ok", false)
+                result.put("error", "ZIP file not found")
+                return result.toString()
+            }
+            val arr = JSONArray()
+            ZipFile(file).use { zf ->
+                val entries = zf.entries()
+                var count = 0
+                while (entries.hasMoreElements() && count < 3000) {
+                    val e = entries.nextElement()
+                    val obj = JSONObject()
+                    obj.put("name", e.name)
+                    obj.put("isDirectory", e.isDirectory)
+                    obj.put("size", e.size)
+                    obj.put("compressedSize", e.compressedSize)
+                    obj.put("time", e.time)
+                    arr.put(obj)
+                    count++
+                }
+            }
+            result.put("ok", true)
+            result.put("entries", arr)
+            result.toString()
+        } catch (e: Throwable) {
+            result.put("ok", false)
+            result.put("error", e.message ?: e.toString())
+            result.toString()
+        }
+    }
+
+    override fun extractZipEntries(
+        zipPath: String,
+        entryNamesJson: String,
+        destDirPath: String
+    ): String {
+        return try {
+            val file = File(zipPath)
+            if (!file.exists() || !file.isFile) return "ZIP file not found"
+            val destDir = File(destDirPath)
+            if (!createDirsPreservingGroup(destDir)) {
+                return "Could not create destination folder"
+            }
+            val canonicalDest = destDir.canonicalPath
+            val targets = mutableSetOf<String>()
+            val arr = JSONArray(entryNamesJson)
+            for (i in 0 until arr.length()) {
+                targets.add(arr.getString(i))
+            }
+
+            ZipFile(file).use { zf ->
+                val entries = zf.entries()
+                val buffer = ByteArray(65536)
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    val match = targets.isEmpty() || targets.any { t ->
+                        entry.name == t ||
+                            (t.endsWith("/") && entry.name.startsWith(t)) ||
+                            (!t.endsWith("/") && entry.name.startsWith("$t/"))
+                    }
+                    if (!match) continue
+
+                    val outFile = File(destDir, entry.name)
+                    val outCanonical = outFile.canonicalPath
+                    if (outCanonical != canonicalDest &&
+                        !outCanonical.startsWith("$canonicalDest${File.separator}")
+                    ) {
+                        return "Blocked unsafe zip path: ${entry.name}"
+                    }
+                    if (entry.isDirectory) {
+                        createDirsPreservingGroup(outFile)
+                    } else {
+                        outFile.parentFile?.let { p ->
+                            if (!p.exists()) createDirsPreservingGroup(p)
+                        }
+                        zf.getInputStream(entry).use { input ->
+                            BufferedOutputStream(FileOutputStream(outFile)).use { bos ->
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read <= 0) break
+                                    bos.write(buffer, 0, read)
+                                }
+                                bos.flush()
+                            }
+                        }
+                        applyAppStoragePermissions(outFile, isDir = false)
+                    }
+                }
+            }
+            "OK"
+        } catch (e: Throwable) {
+            e.message ?: e.toString()
+        }
+    }
+
+    override fun computeFolderStats(path: String): String {
+        val obj = JSONObject()
+        return try {
+            val root = File(path)
+            if (!root.exists() || !root.isDirectory) {
+                obj.put("ok", false)
+                obj.put("error", "Not a directory")
+                return obj.toString()
+            }
+            var totalBytes = 0L
+            var fileCount = 0
+            var folderCount = 0
+            val queue = ArrayDeque<File>()
+            queue.add(root)
+            while (queue.isNotEmpty()) {
+                val dir = queue.removeFirst()
+                val children = dir.listFiles() ?: continue
+                for (child in children) {
+                    if (child.isDirectory) {
+                        folderCount++
+                        queue.addLast(child)
+                    } else {
+                        fileCount++
+                        totalBytes += child.length()
+                    }
+                }
+            }
+            obj.put("ok", true)
+            obj.put("totalBytes", totalBytes)
+            obj.put("fileCount", fileCount)
+            obj.put("folderCount", folderCount)
+            obj.toString()
+        } catch (e: Throwable) {
+            obj.put("ok", false)
+            obj.put("error", e.message ?: e.toString())
+            obj.toString()
+        }
+    }
+
+    override fun readHexChunk(path: String, offset: Long, length: Int): String {
+        val obj = JSONObject()
+        return try {
+            val file = File(path)
+            if (!file.exists() || !file.isFile) {
+                obj.put("ok", false)
+                obj.put("error", "File not found")
+                return obj.toString()
+            }
+            val totalSize = file.length()
+            val safeOffset = offset.coerceIn(0L, totalSize)
+            val safeLen = length.coerceIn(0, 16384)
+            val buf = ByteArray(safeLen)
+            var bytesRead = 0
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(safeOffset)
+                while (bytesRead < safeLen) {
+                    val r = raf.read(buf, bytesRead, safeLen - bytesRead)
+                    if (r <= 0) break
+                    bytesRead += r
+                }
+            }
+            val sb = StringBuilder(bytesRead * 2)
+            for (i in 0 until bytesRead) {
+                sb.append("%02x".format(buf[i]))
+            }
+            obj.put("ok", true)
+            obj.put("totalSize", totalSize)
+            obj.put("offset", safeOffset)
+            obj.put("bytesHex", sb.toString())
+            obj.toString()
+        } catch (e: Throwable) {
+            obj.put("ok", false)
+            obj.put("error", e.message ?: e.toString())
+            obj.toString()
         }
     }
 }
