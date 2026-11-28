@@ -9,6 +9,31 @@ import '../models/file_entry.dart';
 import '../providers/file_manager_provider.dart';
 import '../widgets/syntax_text_controller.dart';
 
+class _ParsedTextResult {
+  final List<String> lines;
+  final int totalChars;
+  final int maxLineLength;
+
+  const _ParsedTextResult(this.lines, this.totalChars, this.maxLineLength);
+}
+
+_ParsedTextResult _parseTextLines(String text) {
+  final lines = text.split('\n');
+  int maxLen = 0;
+  for (final l in lines) {
+    if (l.length > maxLen) maxLen = l.length;
+  }
+  return _ParsedTextResult(lines, text.length, maxLen);
+}
+
+String _joinTextLines(List<String> lines) => lines.join('\n');
+
+// Top-level non-async wrapper so Isolate.run never captures State, BuildContext,
+// or an enclosing async method's _AsyncCompleter.
+Future<R> _runInBackground<T, R>(R Function(T) fn, T arg) {
+  return Isolate.run(() => fn(arg));
+}
+
 class TextEditorScreen extends StatefulWidget {
   final FileEntry entry;
   final bool initialEditMode;
@@ -139,20 +164,15 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
         return;
       }
 
-      // Split lines in a background isolate so large files never stall UI
-      final parsed = await Isolate.run(() {
-        final lines = text.split('\n');
-        int maxLen = 0;
-        for (final l in lines) {
-          if (l.length > maxLen) maxLen = l.length;
-        }
-        return (lines, text.length, maxLen);
-      });
+      // Split lines in a background isolate for large files without capturing State
+      final parsed = text.length >= 50000
+          ? await _runInBackground(_parseTextLines, text)
+          : _parseTextLines(text);
 
       if (!mounted) return;
-      _lines = parsed.$1;
-      _totalChars = parsed.$2;
-      _maxLineLength = parsed.$3;
+      _lines = parsed.lines;
+      _totalChars = parsed.totalChars;
+      _maxLineLength = parsed.maxLineLength;
 
       _editController.addListener(_onEditControllerChanged);
 
@@ -277,7 +297,10 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
     }
     setState(() => _isSaving = true);
     final provider = context.read<FileManagerProvider>();
-    final fullText = await Isolate.run(() => _lines.join('\n'));
+    final linesSnapshot = List<String>.of(_lines);
+    final fullText = (_lines.length > 2000 || _totalChars > 100000)
+        ? await _runInBackground(_joinTextLines, linesSnapshot)
+        : _joinTextLines(linesSnapshot);
     final ok = await provider.writeTextContent(widget.entry.path, fullText);
     if (!mounted) return false;
     setState(() => _isSaving = false);
@@ -871,7 +894,8 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
   }
 
   double get _gutterWidth {
-    if (_lines.length >= 10000) return 54.0;
+    if (_lines.length >= 100000) return 62.0;
+    if (_lines.length >= 10000) return 56.0;
     if (_lines.length >= 1000) return 48.0;
     return 42.0;
   }
@@ -1111,7 +1135,7 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        const gutterWidth = 48.0;
+        final gutterWidth = _gutterWidth;
         final editorWidth =
             (constraints.maxWidth - gutterWidth - (_editorPadH * 2) - 3.0)
                 .clamp(120.0, 2400.0);
